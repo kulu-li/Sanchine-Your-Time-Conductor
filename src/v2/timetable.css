@@ -527,3 +527,142 @@
   .tt-backlog-head { padding: 8px 9px 6px; }
   .tt-backlog-row { min-height: 30px; padding-left: 9px; }
 }
+
+/* ---------- task editor ---------- */
+
+.tt-editor {
+  width: min(520px, calc(100vw - 28px));
+}
+
+.tt-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tt-note {
+  min-height: 130px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.tt-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.tt-editor-spacer { flex: 1; }
+
+.tt-delete {
+  color: var(--red);
+}
+
+@media (max-width: 720px) {
+  .tt-editor {
+    width: calc(100vw - 18px);
+    max-height: calc(100dvh - 30px);
+  }
+  .tt-note {
+    min-height: 110px;
+  }
+}
+
+/* ---------- phase 3 interactions ---------- */
+
+.tt-drag-toggle {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--ink-soft);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tt-drag-toggle.is-on {
+  background: #f3ede2;
+  border-color: #cfc4b3;
+  color: var(--ink);
+}
+
+.tt-drag-toggle .tt-toggle-dot { background: #b9afa2; }
+.tt-drag-toggle.is-on .tt-toggle-dot { background: #15803d; }
+
+.tt-day-column {
+  touch-action: pan-x;
+}
+
+.tt-task-block {
+  touch-action: manipulation;
+}
+
+.tt-create-preview {
+  position: absolute;
+  z-index: 4;
+  left: 4px;
+  right: 4px;
+  border-radius: 6px;
+  border: 1px dashed rgba(38, 34, 28, 0.45);
+  background: rgba(179, 38, 30, 0.12);
+  pointer-events: none;
+}
+
+.tt-backlog-row {
+  touch-action: none;
+  user-select: none;
+}
+
+.tt-backlog-row:hover {
+  background: #f7f2e9;
+}
+
+.tt-drag-ghost {
+  position: fixed;
+  z-index: 120;
+  max-width: 220px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #26221c;
+  color: #fff;
+  font-size: 10px;
+  opacity: 0.9;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tt-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 50px;
+  z-index: 130;
+  max-width: min(420px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #26221c;
+  color: #fff;
+  font-size: 10px;
+  text-align: center;
+  transform: translateX(-50%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+@media (max-width: 720px) {
+  .tt-drag-toggle {
+    height: 28px;
+    padding: 0 7px;
+    font-size: 9px;
+  }
+  .tt-toast { bottom: 58px; }
+}
