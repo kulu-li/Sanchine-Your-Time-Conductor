@@ -40,13 +40,13 @@ import {
 } from "./data";
 import {
   addDays,
+  clamp,
   currentPart,
   diffDays,
   formatRange,
   keyToSlot,
   parseISO,
   slotKey,
-  slotToDatePart,
   toISO,
   todayISO,
 } from "./date";
@@ -384,7 +384,8 @@ export default function App({ user, workspace, onLogout, onUserUpdated }: AppPro
 
   const isMobile = useIsMobile();
   const viewDays = VIEW_DAYS[viewMode];
-  const slotW = isMobile ? 30 : 44;
+  const slotW = 88;
+  const dayAt = (index: number) => toISO(addDays(parseISO(viewStart), clamp(Math.round(index), 0, viewDays - 1)));
   const leftW = isMobile ? 110 : 212;
   const headerH = isMobile ? 48 : 54;
   const taskH = isMobile ? 40 : 44;
@@ -619,12 +620,10 @@ export default function App({ user, workspace, onLogout, onUserUpdated }: AppPro
       let endDate = startDate;
       let endPart = startPart;
       if (range) {
-        const start = slotToDatePart(viewStart, range.start);
-        const end = slotToDatePart(viewStart, range.end);
-        startDate = start.date;
-        startPart = start.part;
-        endDate = end.date;
-        endPart = end.part;
+        startDate = dayAt(range.start);
+        endDate = dayAt(range.end);
+        startPart = 0;
+        endPart = 2;
       }
       expandZoneFor(zone);
       setSelectedId(null);
@@ -670,8 +669,8 @@ export default function App({ user, workspace, onLogout, onUserUpdated }: AppPro
       options: { wasDrag: boolean; quickTitle: string },
     ) => {
       if (!dragEdit && (options.wasDrag || isMobile)) {
-        const start = slotToDatePart(viewStart, startSlot);
-        const end = slotToDatePart(viewStart, endSlot);
+        const startDate = dayAt(startSlot);
+        const endDate = dayAt(endSlot);
         const childZones = getChildren(zones, zoneId);
         const projectZoneId = childZones.length > 0 ? childZones[0].id : zoneId;
         const base = (options.quickTitle.trim() || getZone(zones, zoneId).name).slice(0, 80);
@@ -689,10 +688,10 @@ export default function App({ user, workspace, onLogout, onUserUpdated }: AppPro
           id: newId(),
           zoneId: projectZoneId,
           title,
-          startDate: start.date,
-          startPart: start.part,
-          endDate: end.date,
-          endPart: end.part,
+          startDate,
+          startPart: 0,
+          endDate,
+          endPart: 2,
           done: false,
           note: "",
           order: nextTaskOrder(tasks, zones, projectZoneId),
@@ -834,13 +833,13 @@ export default function App({ user, workspace, onLogout, onUserUpdated }: AppPro
     (taskId: string, startSlot: number, endSlot: number) => {
       const task = tasks.find((item) => item.id === taskId);
       if (!task) return;
-      const start = slotToDatePart(viewStart, startSlot);
-      const end = slotToDatePart(viewStart, endSlot);
+      const startDate = dayAt(startSlot);
+      const endDate = dayAt(endSlot);
       if (
-        task.startDate === start.date &&
-        task.startPart === start.part &&
-        task.endDate === end.date &&
-        task.endPart === end.part
+        task.startDate === startDate &&
+        task.startPart === 0 &&
+        task.endDate === endDate &&
+        task.endPart === 2
       ) {
         return;
       }
@@ -849,10 +848,10 @@ export default function App({ user, workspace, onLogout, onUserUpdated }: AppPro
           item.id === taskId
             ? {
                 ...item,
-                startDate: start.date,
-                startPart: start.part,
-                endDate: end.date,
-                endPart: end.part,
+                startDate,
+                startPart: 0,
+                endDate,
+                endPart: 2,
                 updatedAt: Date.now(),
               }
             : item,
@@ -1107,47 +1106,42 @@ export default function App({ user, workspace, onLogout, onUserUpdated }: AppPro
       }
 
       const step =
-        event.key === "ArrowLeft"
+        event.key === "ArrowLeft" || event.key === "ArrowUp"
           ? -1
-          : event.key === "ArrowRight"
+          : event.key === "ArrowRight" || event.key === "ArrowDown"
             ? 1
-            : event.key === "ArrowUp"
-              ? -3
-              : event.key === "ArrowDown"
-                ? 3
-                : 0;
+            : 0;
       if (!step) return;
       event.preventDefault();
 
-      const start = slotKey(task.startDate, task.startPart);
-      const end = slotKey(task.endDate, task.endPart);
       if (event.shiftKey) {
-        const newEnd = Math.max(start, end + step);
-        const nextEnd = keyToSlot(newEnd);
+        if (task.endDate <= task.startDate && step < 0) return;
+        const nextEndDate = toISO(addDays(parseISO(task.endDate), step));
+        if (nextEndDate < task.startDate) return;
         commit(
           tasks.map((item) =>
             item.id === task.id
               ? {
                   ...item,
-                  endDate: nextEnd.date,
-                  endPart: nextEnd.part,
+                  endDate: nextEndDate,
+                  endPart: 2,
                   updatedAt: Date.now(),
                 }
               : item,
           ),
         );
       } else {
-        const nextStart = keyToSlot(start + step);
-        const nextEnd = keyToSlot(end + step);
+        const nextStartDate = toISO(addDays(parseISO(task.startDate), step));
+        const nextEndDate = toISO(addDays(parseISO(task.endDate), step));
         commit(
           tasks.map((item) =>
             item.id === task.id
               ? {
                   ...item,
-                  startDate: nextStart.date,
-                  startPart: nextStart.part,
-                  endDate: nextEnd.date,
-                  endPart: nextEnd.part,
+                  startDate: nextStartDate,
+                  startPart: 0,
+                  endDate: nextEndDate,
+                  endPart: 2,
                   updatedAt: Date.now(),
                 }
               : item,

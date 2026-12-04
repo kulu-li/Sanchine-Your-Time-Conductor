@@ -10,18 +10,14 @@ import {
   clamp,
   diffDays,
   formatMD,
-  formatSlotLabel,
   hexToRgba,
   isWeekend,
   parseISO,
-  slotToDatePart,
-  taskEndSlot,
-  taskStartSlot,
+  toISO,
   todayISO,
   weekdayCN,
 } from "../date";
 import { getChildren, getTopZone, getTopZones, getZone } from "../data";
-import { PART_LABELS } from "../types";
 import type { Task, Zone } from "../types";
 import { Grip, Plus, Trash } from "./Icons";
 
@@ -140,17 +136,25 @@ function slotFromClientX(
   return clamp(Math.floor((clientX - rect.left) / slotW), 0, totalSlots - 1);
 }
 
+function taskStartDay(viewStart: string, task: Task): number {
+  return diffDays(parseISO(viewStart), parseISO(task.startDate));
+}
+
+function taskEndDay(viewStart: string, task: Task): number {
+  return diffDays(parseISO(viewStart), parseISO(task.endDate));
+}
+
 function packProjectTasks(
   tasks: Task[],
   viewStart: string,
   viewDays: number,
 ): { bars: TaskBar[]; laneCount: number } {
-  const totalSlots = viewDays * 3;
+  const totalSlots = viewDays;
   const sorted = tasks
     .map((task) => ({
       task,
-      start: taskStartSlot(viewStart, task),
-      end: taskEndSlot(viewStart, task),
+      start: taskStartDay(viewStart, task),
+      end: taskEndDay(viewStart, task),
     }))
     .filter(({ start, end }) => start < totalSlots && end >= 0)
     .sort(
@@ -203,8 +207,8 @@ export default function Gantt(props: GanttProps) {
     onReorder,
   } = props;
 
-  const totalSlots = viewDays * 3;
-  const dayWidth = slotW * 3;
+  const totalSlots = viewDays;
+  const dayWidth = slotW;
   const totalWidth = totalSlots * slotW;
   const railW = isMobile ? 22 : 30;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -384,8 +388,8 @@ export default function Gantt(props: GanttProps) {
     const track = capture.closest(".row-track") as HTMLElement | null;
     if (!track) return;
     const slot = slotFromClientX(event.clientX, track, slotW, totalSlots);
-    const start = taskStartSlot(viewStart, task);
-    const end = taskEndSlot(viewStart, task);
+    const start = taskStartDay(viewStart, task);
+    const end = taskEndDay(viewStart, task);
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
@@ -645,8 +649,8 @@ export default function Gantt(props: GanttProps) {
     const track = capture.closest(".row-track") as HTMLElement | null;
     if (!track) return;
     const slot = slotFromClientX(event.clientX, track, slotW, totalSlots);
-    const start = taskStartSlot(viewStart, task);
-    const end = taskEndSlot(viewStart, task);
+    const start = taskStartDay(viewStart, task);
+    const end = taskEndDay(viewStart, task);
     const edgeOffset =
       kind === "resize-start"
         ? slot - start
@@ -1031,10 +1035,7 @@ export default function Gantt(props: GanttProps) {
             "--bar-color": zone.color,
           } as CSSProperties
         }
-        title={`${task.title}\n${formatSlotLabel(task.startDate, task.startPart)} → ${formatSlotLabel(
-          task.endDate,
-          task.endPart,
-        )}\n${isMobile ? "长按拖动调整时间 · 双击标记完成" : "双击标记完成"}`}
+        title={`${task.title}\n${task.startDate} → ${task.endDate}\n${isMobile ? "长按拖动调整时间 · 双击标记完成" : "双击标记完成"}`}
         data-task-id={task.id}
         tabIndex={0}
         onPointerDown={(event) => {
@@ -1088,10 +1089,10 @@ export default function Gantt(props: GanttProps) {
 
   const dragLabel = (() => {
     if (!drag?.active) return null;
-    const start = slotToDatePart(viewStart, drag.previewStart);
-    const end = slotToDatePart(viewStart, drag.previewEnd);
+    const startDate = addDays(parseISO(viewStart), drag.previewStart);
+    const endDate = addDays(parseISO(viewStart), drag.previewEnd);
     const prefix = drag.kind === "create" ? "新建子任务" : drag.kind === "move" ? "移动" : "调整";
-    const same = start.date === end.date && start.part === end.part;
+    const same = toISO(startDate) === toISO(endDate);
     return (
       <div
         className="drag-label"
@@ -1100,8 +1101,8 @@ export default function Gantt(props: GanttProps) {
           top: drag.pointerY - 14,
         }}
       >
-        {prefix} · {formatSlotLabel(start.date, start.part)}
-        {!same && ` → ${formatSlotLabel(end.date, end.part)}`}
+        {prefix} · {formatMD(startDate)}
+        {!same && ` → ${formatMD(endDate)}`}
       </div>
     );
   })();
@@ -1251,7 +1252,7 @@ export default function Gantt(props: GanttProps) {
 
   return (
     <div
-      className={`gantt ${sortMode ? "is-sorting" : ""}`}
+      className={`gantt is-day-mode ${sortMode ? "is-sorting" : ""}`}
       style={style}
       onPointerMove={handlePointerMove}
       onPointerUp={(event) => finishDrag(event)}
@@ -1282,7 +1283,7 @@ export default function Gantt(props: GanttProps) {
                   </button>
                 </div>
                 <div className="corner-sub">
-                  {sortMode ? "拖动右侧手柄排序" : "每天 3 格 · 早中晚"}
+                  {sortMode ? "拖动右侧手柄排序" : "每天 1 格 · 全天"}
                 </div>
               </div>
             </div>
@@ -1306,12 +1307,8 @@ export default function Gantt(props: GanttProps) {
                     <span>{formatMD(day)}</span>
                     <span className="day-weekday">{weekdayCN(day)}</span>
                   </div>
-                  <div className="day-parts">
-                    {PART_LABELS.map((part) => (
-                      <span className="day-part" key={part}>
-                        {part}
-                      </span>
-                    ))}
+                  <div className="day-parts is-day-mode">
+                    <span className="day-part">全天</span>
                   </div>
                 </div>
               ))}
