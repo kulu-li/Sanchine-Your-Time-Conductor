@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import App from "../App";
+import TimetableApp from "../v2/TimetableApp";
 import { setStorageNamespace } from "../storage";
 import { InviteScreen, LoginScreen, SetupScreen } from "./AuthScreens";
 import type { AuthMe } from "./types";
@@ -194,7 +194,7 @@ export default function AuthGate() {
 
   if (screen === "app" && me) {
     return (
-      <App
+      <TimetableApp
         key={me.workspace.id}
         user={me.user}
         workspace={me.workspace}
