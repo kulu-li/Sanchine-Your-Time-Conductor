@@ -666,3 +666,192 @@
   }
   .tt-toast { bottom: 58px; }
 }
+
+/* ---------- daily Gantt ---------- */
+
+.gd-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.gd-scroll { min-width: 100%; }
+
+.gd-content { min-height: 100%; }
+
+.gd-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  height: 52px;
+  background: #f8f4ec;
+  border-bottom: 1px solid var(--line);
+}
+
+.gd-corner {
+  position: sticky;
+  left: 0;
+  z-index: 40;
+  width: 190px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 9px;
+  background: #f8f4ec;
+}
+
+.gd-days { display: flex; flex: none; }
+
+.gd-day {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-right: 1px solid var(--line-soft);
+  color: var(--ink);
+  font-size: 10px;
+}
+
+.gd-day small { color: var(--muted); font-size: 8px; }
+.gd-day.is-today { background: #fbeee9; color: var(--red); }
+.gd-day.is-today small { color: var(--red); }
+
+.gd-body { position: relative; }
+
+.gantt-project-row {
+  display: flex;
+  position: relative;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.gd-label {
+  position: sticky;
+  left: 0;
+  z-index: 20;
+  width: 190px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.gd-label strong { display: block; font-size: 10px; font-weight: 650; }
+.gd-label small { display: block; margin-top: 1px; color: var(--muted); font-size: 7.5px; }
+.gd-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; }
+
+.gd-track { position: relative; flex: none; }
+
+.gd-grid-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-right: 1px solid var(--line-soft);
+}
+
+.gd-grid-col.is-today { background: rgba(179, 38, 30, 0.04); }
+
+.gd-task {
+  position: absolute;
+  z-index: 3;
+  height: 32px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  overflow: hidden;
+  font-size: 9px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.gd-task strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gd-empty { padding: 24px; color: var(--muted); font-size: 10px; }
+
+@media (max-width: 720px) {
+  .gd-corner, .gd-label { width: 145px; }
+  .gd-content { width: auto !important; }
+  .gd-task { font-size: 8.5px; }
+}
+
+/* ---------- view switch / daily Gantt integration ---------- */
+
+.tt-view-switch {
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 9px;
+  background: #e8e2d7;
+  flex: none;
+}
+
+.tt-view-switch button,
+.tt-range-switch button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tt-view-switch button.is-active,
+.tt-range-switch button.is-active {
+  background: var(--ink);
+  color: #fff;
+}
+
+.tt-range-switch {
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 8px;
+  background: #e8e2d7;
+  flex: none;
+}
+
+.tt-gantt-layout {
+  display: flex;
+}
+
+.tt-loading {
+  margin: auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+@media (max-width: 900px) {
+  .tt-view-switch button { padding: 5px 6px; }
+  .tt-range-switch button { padding: 4px 5px; font-size: 8px; }
+}
+
+@media (max-width: 720px) {
+  .tt-view-switch { order: 2; }
+  .tt-week-nav { order: 1; }
+  .tt-topbar-spacer { order: 8; }
+  .tt-account { order: 9; }
+  .tt-course-toggle, .tt-drag-toggle, .tt-range-switch { order: 3; }
+  .tt-topbar { flex-wrap: wrap; }
+  .tt-gantt-layout { flex: 1; min-height: 0; }
+}

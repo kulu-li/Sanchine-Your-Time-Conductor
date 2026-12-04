@@ -45,6 +45,10 @@ const SETUP_TOKEN_FILE = path.join(DATA_DIR, "setup-token.txt");
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "0.0.0.0";
 const MAX_BODY = 6 * 1024 * 1024;
+// One-time legacy cleanup: drop tasks ending before 2026-12-01 and put all
+// remaining legacy tasks into the backlog (no inherited schedule blocks).
+const LEGACY_CUTOFF_DATE = process.env.GANTT_LEGACY_CUTOFF || "2026-12-01";
+const LEGACY_UNSCHEDULE = process.env.GANTT_LEGACY_UNSCHEDULE !== "0";
 const SESSION_DAYS = 30;
 const INVITE_DAYS = 7;
 const COOKIE_NAME = "gantt_session";
@@ -432,7 +436,10 @@ function migrateStoredStates() {
         `workspace ${row.workspace_id} v1 migration failed: ${check.errors.slice(0, 10).join("; ")}`,
       );
     }
-    const migrated = migrateLegacySnapshot(legacy);
+    const migrated = migrateLegacySnapshot(legacy, {
+        cutoffDate: LEGACY_CUTOFF_DATE,
+        unscheduleAll: LEGACY_UNSCHEDULE,
+      });
     db.prepare(
       `UPDATE workspace_state SET
          schema_version = ?, revision = ?, updated_at = ?,
@@ -546,7 +553,10 @@ function readLegacyState() {
         `legacy state.json is invalid: ${validation.errors.slice(0, 10).join("; ")}`,
       );
     }
-    return migrateLegacySnapshot(legacy);
+    return migrateLegacySnapshot(legacy, {
+        cutoffDate: LEGACY_CUTOFF_DATE,
+        unscheduleAll: LEGACY_UNSCHEDULE,
+      });
   } catch (error) {
     console.error("[setup] could not read legacy state.json:", error);
     throw error;

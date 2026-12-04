@@ -439,11 +439,25 @@ function addDaysISO(dateISO, n) {
   return date.toISOString().slice(0, 10);
 }
 
-/** Convert a validated v1 snapshot to v2. Blocks are created for each day. */
-export function migrateLegacySnapshot(snapshot) {
+/**
+ * Convert a validated v1 snapshot to v2.
+ *
+ * By default the old date ranges become schedule blocks. The server can pass
+ * a cutoff + unscheduleAll policy for a clean migration (used for the Dec 2026
+ * reset): old tasks ending before the cutoff are dropped, and all remaining
+ * tasks start in the backlog with no schedule blocks.
+ */
+export function migrateLegacySnapshot(snapshot, options = {}) {
+  const { cutoffDate = null, unscheduleAll = false } = options;
   const scheduleBlocks = [];
-  const tasks = snapshot.tasks.map((task) => {
+  const tasks = [];
+
+  for (const task of snapshot.tasks) {
     const { startDate, startPart, endDate, endPart, ...rest } = task;
+    if (cutoffDate && endDate < cutoffDate) continue;
+    tasks.push(rest);
+    if (unscheduleAll) continue;
+
     let date = startDate;
     let guard = 0;
     while (date <= endDate && guard < 4000) {
@@ -461,8 +475,8 @@ export function migrateLegacySnapshot(snapshot) {
       date = addDaysISO(date, 1);
       guard += 1;
     }
-    return rest;
-  });
+  }
+
   return {
     schemaVersion: SCHEMA_VERSION,
     revision: snapshot.revision,

@@ -95,3 +95,14 @@ The server migrates a v1 snapshot on read/setup:
 - adds an empty `courseSessions` array.
 
 The original v1 data should be backed up before migration.
+
+For the Dec 2026 reset, the server migration uses `cutoffDate=2026-12-01` and
+`unscheduleAll=true`:
+
+- v1 tasks whose `endDate` is before 2026-12-01 are dropped;
+- remaining tasks are kept but all inherited schedule blocks are removed, so
+  they start in the backlog;
+- no course sessions are created from v1 data.
+
+The cutoff can be overridden with `GANTT_LEGACY_CUTOFF`; set
+`GANTT_LEGACY_UNSCHEDULE=0` to keep the old block generation behavior.

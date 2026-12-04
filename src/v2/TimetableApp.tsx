@@ -10,6 +10,7 @@ import { readStorage, writeStorage } from "../storage";
 import type { TaskV2, ScheduleBlock, CourseSession, SnapshotV2 } from "./types";
 import type { Zone } from "../types";
 import TaskEditorV2 from "./TaskEditorV2";
+import GanttDaily from "./GanttDaily";
 import "./timetable.css";
 
 interface Props {
@@ -122,6 +123,9 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
   const [courseMode, setCourseMode] = useState(false);
   const [sortMode, setSortMode] = useState<"order" | "deadline">("order");
   const [weekStart, setWeekStart] = useState(() => toISO(startOfMonday(new Date())));
+  const [view, setView] = useState<"timetable" | "gantt">("timetable");
+  const [ganttStart, setGanttStart] = useState(() => todayISO());
+  const [ganttDays, setGanttDays] = useState(7);
   const [dragEdit, setDragEdit] = useState(() => readStorage(DRAG_EDIT_KEY) !== "0");
   const [lastProjectId, setLastProjectId] = useState(() => readStorage(LAST_PROJECT_KEY) || "other");
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -318,6 +322,21 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
     await saveSnapshot(
       { ...snapshot, scheduleBlocks: [...snapshot.scheduleBlocks, block] },
       `已把「${task.title}」排到 ${date} ${startPeriod}-${endPeriod}`,
+    );
+  };
+
+  const moveTaskToProject = async (task: TaskV2, zoneId: string) => {
+    if (!snapshot) return;
+    const zone = snapshot.zones.find((item) => item.id === zoneId);
+    if (!zone || zoneId === task.zoneId) return;
+    await saveSnapshot(
+      {
+        ...snapshot,
+        tasks: snapshot.tasks.map((item) =>
+          item.id === task.id ? { ...item, zoneId, updatedAt: Date.now() } : item,
+        ),
+      },
+      `已把「${task.title}」移到「${zone.name}」`,
     );
   };
 
@@ -522,44 +541,75 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
           <div><strong>三线</strong><small>日程</small></div>
         </div>
 
+        <div className="tt-view-switch" role="group" aria-label="视图">
+          <button className={view === "timetable" ? "is-active" : ""} onClick={() => setView("timetable")}>日程</button>
+          <button className={view === "gantt" ? "is-active" : ""} onClick={() => setView("gantt")}>甘特</button>
+        </div>
+
         <div className="tt-week-nav">
-          <button className="tt-icon-btn" onClick={() => setWeekStart(toISO(addDays(parseISO(weekStart), -7)))} aria-label="上一周">
+          <button className="tt-icon-btn" onClick={() => {
+            if (view === "timetable") setWeekStart(toISO(addDays(parseISO(weekStart), -7)));
+            else setGanttStart(toISO(addDays(parseISO(ganttStart), -ganttDays)));
+          }} aria-label={view === "timetable" ? "上一周" : "上一段"}>
             <ChevronLeft size={14} />
           </button>
           <div className="tt-week-center">
             <input
               type="date"
-              value={weekStart}
+              value={view === "timetable" ? weekStart : ganttStart}
               onChange={(event) => {
-                if (event.target.value) setWeekStart(toISO(startOfMonday(parseISO(event.target.value))));
+                if (!event.target.value) return;
+                if (view === "timetable") setWeekStart(toISO(startOfMonday(parseISO(event.target.value))));
+                else setGanttStart(event.target.value);
               }}
-              aria-label="选择周"
+              aria-label={view === "timetable" ? "选择周" : "选择起始日期"}
             />
-            <span>{formatRange(weekStart, 7)}</span>
+            <span>
+              {view === "timetable"
+                ? formatRange(weekStart, 7)
+                : formatRange(ganttStart, ganttDays)}
+            </span>
           </div>
-          <button className="tt-icon-btn" onClick={() => setWeekStart(toISO(addDays(parseISO(weekStart), 7)))} aria-label="下一周">
+          <button className="tt-icon-btn" onClick={() => {
+            if (view === "timetable") setWeekStart(toISO(addDays(parseISO(weekStart), 7)));
+            else setGanttStart(toISO(addDays(parseISO(ganttStart), ganttDays)));
+          }} aria-label={view === "timetable" ? "下一周" : "下一段"}>
             <ChevronRight size={14} />
           </button>
         </div>
 
-        <button
-          className={`tt-course-toggle ${courseMode ? "is-on" : ""}`}
-          onClick={() => setCourseMode((value) => !value)}
-          aria-pressed={courseMode}
-        >
-          <span className="tt-toggle-dot" />
-          课程模式
-        </button>
+        {view === "gantt" && (
+          <div className="tt-range-switch" role="group" aria-label="甘特范围">
+            {[7, 14, 30].map((value) => (
+              <button key={value} className={ganttDays === value ? "is-active" : ""} onClick={() => setGanttDays(value)}>
+                {value === 7 ? "周" : value === 14 ? "双周" : "月"}
+              </button>
+            ))}
+          </div>
+        )}
 
-        <button
-          className={`tt-drag-toggle ${dragEdit ? "is-on" : ""}`}
-          onClick={() => setDragEdit((value) => !value)}
-          aria-pressed={dragEdit}
-          title={dragEdit ? "拖拽后打开任务编辑，可自己命名" : "拖拽后直接创建「待办」"}
-        >
-          <span className="tt-toggle-dot" />
-          拖拽填写
-        </button>
+        {view === "timetable" && (
+          <>
+            <button
+              className={`tt-course-toggle ${courseMode ? "is-on" : ""}`}
+              onClick={() => setCourseMode((value) => !value)}
+              aria-pressed={courseMode}
+            >
+              <span className="tt-toggle-dot" />
+              课程模式
+            </button>
+
+            <button
+              className={`tt-drag-toggle ${dragEdit ? "is-on" : ""}`}
+              onClick={() => setDragEdit((value) => !value)}
+              aria-pressed={dragEdit}
+              title={dragEdit ? "拖拽后打开任务编辑，可自己命名" : "拖拽后直接创建「待办」"}
+            >
+              <span className="tt-toggle-dot" />
+              拖拽填写
+            </button>
+          </>
+        )}
 
         <div className="tt-topbar-spacer" />
         <button className={`tt-account tt-status-${status}`} onClick={() => setAccountOpen(true)}>
@@ -569,7 +619,22 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
         </button>
       </header>
 
-      <main className="tt-layout">
+      {view === "gantt" ? (
+        snapshot ? (
+          <main className="tt-layout tt-gantt-layout">
+            <GanttDaily
+              snapshot={snapshot}
+              startISO={ganttStart}
+              days={ganttDays}
+              onEditTask={openTask}
+              onMoveTask={(task, zoneId) => void moveTaskToProject(task, zoneId)}
+            />
+          </main>
+        ) : (
+          <main className="tt-layout"><div className="tt-loading">正在读取日程…</div></main>
+        )
+      ) : (
+        <main className="tt-layout">
         <section className="tt-board-wrap">
           <div className="tt-board-head">
             <div className="tt-corner">
@@ -691,7 +756,8 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
             {backlog.length === 0 && <p className="tt-empty">暂无任务</p>}
           </div>
         </aside>
-      </main>
+        </main>
+      )}
 
       <footer className="tt-footer">
         <span className={`tt-footer-status ${status === "offline" ? "is-offline" : ""}`}>
