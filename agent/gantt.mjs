@@ -435,6 +435,9 @@ function printHelp() {
 课程（给 AI 批量导入用）：
   courses [--from D] [--to D] [--json]
   import-courses --file FILE --from D --to D [--mode replace-range|upsert] [--dry-run]
+  today [--date D] [--json]
+  week [--date D] [--json]
+  backlog [--json]
 
 其他：
   export [--file PATH]
@@ -714,6 +717,58 @@ async function commandDeleteProject(args) {
   printResult(args, result);
 }
 
+async function commandToday(args) {
+  const date = optionalString(args, "date") || new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+  const data = await requestApi(args, `/api/widget/today?date=${encodeURIComponent(date)}`);
+  if (boolArg(args.json)) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  const today = data.today;
+  console.log(`${today.date} · ${data.scheduledTaskCount} 个日程任务 · ${data.backlogCount} 个待安排`);
+  if (today.courses.length) {
+    console.log("课程：");
+    for (const course of today.courses) {
+      console.log(`  ${course.startPeriod}-${course.endPeriod}  ${course.name}${course.location ? ` · ${course.location}` : ""}`);
+    }
+  }
+  if (today.tasks.length) {
+    console.log("任务：");
+    for (const task of today.tasks) console.log(`  ${task.startPeriod}-${task.endPeriod}  ${task.title}（${task.project}）`);
+  }
+  if (data.backlog.length) {
+    console.log("待安排：");
+    for (const task of data.backlog.slice(0, 6)) console.log(`  - ${task.title}（${task.project}）`);
+  }
+}
+
+async function commandWeek(args) {
+  const date = optionalString(args, "date") || new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+  const data = await requestApi(args, `/api/widget/week?date=${encodeURIComponent(date)}`);
+  if (boolArg(args.json)) {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  for (const day of data.days) {
+    console.log(`${day.date} · ${day.tasks.length} 任务 / ${day.courses.length} 课程`);
+    for (const course of day.courses) console.log(`  ${course.startPeriod}-${course.endPeriod}  ${course.name}`);
+    for (const task of day.tasks) console.log(`  ${task.startPeriod}-${task.endPeriod}  ${task.title}（${task.project}）`);
+  }
+  console.log(`待安排 ${data.backlogCount} 个`);
+}
+
+async function commandBacklog(args) {
+  const state = await getState(args);
+  const list = sortTasks(state, state.tasks.filter((task) => blocksOf(state, task.id).length === 0));
+  if (boolArg(args.json)) {
+    console.log(JSON.stringify({ ok: true, revision: state.revision, tasks: list.map((task) => ({ ...task, project: taskProjectName(state, task) })) }, null, 2));
+    return;
+  }
+  for (const task of list) console.log(`[ ] ${task.title}  ${taskProjectName(state, task)}  [${task.id}]`);
+  console.log(`
+${list.length} 个待安排（revision ${state.revision}）`);
+}
+
 async function commandCourses(args) {
   const state = await getState(args);
   const from = optionalString(args, "from");
@@ -810,6 +865,9 @@ async function main() {
       case "delete-project": await commandDeleteProject(args); break;
       case "courses": await commandCourses(args); break;
       case "import-courses": await commandImportCourses(args); break;
+      case "today": await commandToday(args); break;
+      case "week": await commandWeek(args); break;
+      case "backlog": await commandBacklog(args); break;
       case "export": await commandExport(args); break;
       case "validate": await commandValidate(args); break;
       default: fail("usage", `未知命令「${command}」。运行 node agent/gantt.mjs help`);

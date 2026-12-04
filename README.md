@@ -117,7 +117,7 @@ node agent/gantt.mjs courses --from 2026-09-01 --to 2027-01-15
 - 每次写入带 `baseRevision`；云端变了会返回 409，CLI 不会静默覆盖。
 - `--json` 给 Agent 解析；`--yes` 用于删除确认。
 - **不要直接改 `data/state.json`**，运行中的服务器会用内存状态覆盖它。
-- 完整操作规则在 `AGENTS.md`。
+- 完整操作规则在 `AGENTS.md`；课程导入、widget API 和错误处理细节在 `agent/HANDBOOK.md`。
 
 每个 token 只能读写自己的 workspace；不同朋友的 token 互不通用。`.env` 会被 CLI 自动加载，DSH 不需要每次 export。
 

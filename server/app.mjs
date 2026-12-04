@@ -566,6 +566,98 @@ function readLegacyState() {
 migrateStoredStates();
 
 
+function todayInShanghai() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+}
+
+function addDaysISO(dateISO, days) {
+  const date = new Date(`${dateISO}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function buildWidgetPayload(state, from, to) {
+  const zoneById = new Map(state.zones.map((zone) => [zone.id, zone]));
+  const taskById = new Map(state.tasks.map((task) => [task.id, task]));
+  const blocks = state.scheduleBlocks
+    .filter((block) => block.date >= from && block.date <= to)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startPeriod - b.startPeriod);
+  const courses = state.courseSessions
+    .filter((course) => course.date >= from && course.date <= to)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startPeriod - b.startPeriod);
+  const days = [];
+  for (let date = from; date <= to; date = addDaysISO(date, 1)) {
+    const dayBlocks = blocks.filter((block) => block.date === date);
+    const dayCourses = courses.filter((course) => course.date === date);
+    const taskEntries = [];
+    for (const block of dayBlocks) {
+      const task = taskById.get(block.taskId);
+      if (!task) continue;
+      const zone = zoneById.get(task.zoneId);
+      const previous = taskEntries.find((item) => item.id === task.id);
+      if (previous) {
+        previous.startPeriod = Math.min(previous.startPeriod, block.startPeriod);
+        previous.endPeriod = Math.max(previous.endPeriod, block.endPeriod);
+      } else {
+        taskEntries.push({
+          id: task.id,
+          title: task.title,
+          done: task.done,
+          note: task.note,
+          project: zone?.name ?? task.zoneId,
+          color: zone?.color ?? "#6B7280",
+          startPeriod: block.startPeriod,
+          endPeriod: block.endPeriod,
+        });
+      }
+    }
+    days.push({
+      date,
+      day: new Date(`${date}T00:00:00Z`).getUTCDay(),
+      tasks: taskEntries,
+      courses: dayCourses.map((course) => ({
+        id: course.id,
+        name: course.name,
+        teacher: course.teacher,
+        location: course.location,
+        note: course.note,
+        startPeriod: course.startPeriod,
+        endPeriod: course.endPeriod,
+      })),
+    });
+  }
+  const scheduledTaskIds = new Set(
+    state.scheduleBlocks
+      .filter((block) => block.date >= from && block.date <= to)
+      .map((block) => block.taskId),
+  );
+  const backlog = state.tasks
+    .filter((task) => !state.scheduleBlocks.some((block) => block.taskId === task.id))
+    .sort((a, b) => (a.order || 0) - (b.order || 0))
+    .slice(0, 12)
+    .map((task) => {
+      const zone = zoneById.get(task.zoneId);
+      return {
+        id: task.id,
+        title: task.title,
+        done: task.done,
+        project: zone?.name ?? task.zoneId,
+        color: zone?.color ?? "#6B7280",
+      };
+    });
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    revision: state.revision,
+    updatedAt: state.updatedAt,
+    from,
+    to,
+    days,
+    backlogCount: state.tasks.filter((task) => !state.scheduleBlocks.some((block) => block.taskId === task.id)).length,
+    backlog,
+    scheduledTaskCount: scheduledTaskIds.size,
+  };
+}
+
 function mePayload(auth) {
   return {
     user: auth.user,
@@ -1310,6 +1402,46 @@ async function handleApi(req, res, pathname) {
       console.error("[course-bulk]", error);
       sendJson(req, res, 500, { error: "course_bulk_failed" });
     }
+    return;
+  }
+
+  if (pathname === "/api/widget/today" && req.method === "GET") {
+    const auth = authenticate(req);
+    if (!auth) {
+      sendJson(req, res, 401, { error: "unauthorized" });
+      return;
+    }
+    const url = new URL(req.url, "http://localhost");
+    const date = url.searchParams.get("date") || todayInShanghai();
+    if (!isValidDate(date)) {
+      sendJson(req, res, 400, { error: "bad_date" });
+      return;
+    }
+    const state = rowToState(getStateRow(auth.workspace.id));
+    const payload = buildWidgetPayload(state, date, date);
+    sendJson(req, res, 200, {
+      ...payload,
+      today: payload.days[0] ?? { date, tasks: [], courses: [] },
+    });
+    return;
+  }
+
+  if (pathname === "/api/widget/week" && req.method === "GET") {
+    const auth = authenticate(req);
+    if (!auth) {
+      sendJson(req, res, 401, { error: "unauthorized" });
+      return;
+    }
+    const url = new URL(req.url, "http://localhost");
+    const date = url.searchParams.get("date") || todayInShanghai();
+    if (!isValidDate(date)) {
+      sendJson(req, res, 400, { error: "bad_date" });
+      return;
+    }
+    const state = rowToState(getStateRow(auth.workspace.id));
+    sendJson(req, res, 200, {
+      ...buildWidgetPayload(state, date, addDaysISO(date, 6)),
+    });
     return;
   }
 

@@ -1,6 +1,8 @@
 # 三线 Gantt — Agent instructions
 
-This file is the contract for agents (including DSH) working on the Gantt tool.
+This file is the short contract for agents (including DSH) working on the Gantt tool.
+
+Detailed course-import, widget and error-handling guide: `agent/HANDBOOK.md`.
 
 ## Read this first
 
