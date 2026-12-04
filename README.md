@@ -1,4 +1,4 @@
-# 三线 · 时间网格 v1
+# 三线 · 时间网格 v1（v2 开发分支）
 
 ![桌面预览](preview-desktop.png)
 
@@ -72,17 +72,20 @@
 - **PWA 安装**：iPhone 用 Safari「分享 → 添加到主屏幕」；微信内置浏览器不能装。
 - **数据位置**：新服务端用 SQLite `data/app.db`，按 workspace 隔离；旧单用户版仍是 `data/state.json`。
 
-## 数据 schema（v1，已冻结）
+## 数据 schema（v2，开发中）
 
-- API/Agent 的快照格式固定为 `schemaVersion: 1`。
+- API/Agent 的快照格式为 `schemaVersion: 2`。
 - 字段定义：`schema/gantt.schema.json`
 - 运行时校验器：`schema/validate.mjs`（服务端和 CLI 共用）
 - 人读说明：`schema/README.md`
-- 当前线上数据已通过 v1 校验；具体数量用 `node agent/gantt.mjs state` 查看。
 
-任务字段：`id / zoneId / title / startDate / startPart / endDate / endPart / done / note / order / createdAt / updatedAt`。  
-分区字段：`id / name / parentId / color / order`。  
-未知字段会被拒绝；以后加字段必须升到 `schemaVersion: 2`。
+任务字段：`id / zoneId / title / done / note / order / createdAt / updatedAt`。
+日程块字段：`id / taskId / date / startPeriod / endPeriod`（1–12 节）。
+课程场次字段：`id / name / teacher / location / note / date / startPeriod / endPeriod / createdAt / updatedAt`。
+分区字段：`id / name / parentId / color / order`。
+
+任务不再直接存日期；没有日程块的任务进入待安排。DDL 自动取最后一个日程块的日期，不单独存字段。
+v1 → v2 迁移由服务端完成：旧起止时间按天拆成日程块；迁移前必须备份数据库。
 
 ## Agent CLI
 
@@ -101,12 +104,13 @@ node agent/gantt.mjs state
 node agent/gantt.mjs projects
 node agent/gantt.mjs tasks --project 英语四级 --from 2026-10-20 --to 2026-10-27
 
-node agent/gantt.mjs add-task --project 英语四级 --title "听力一套" \
-  --start 2026-10-22/晚 --length 2
-
-node agent/gantt.mjs move-task --id <id> --start 2026-10-24/中
+node agent/gantt.mjs add-task --project 英语四级 --title "听力一套" --note "真题"
+node agent/gantt.mjs schedule --id <id> --date 2026-10-22 --period 9-10
+node agent/gantt.mjs update-task --id <id> --project 英语六级
+node agent/gantt.mjs unschedule --id <id>
 node agent/gantt.mjs done --id <id>
 node agent/gantt.mjs add-project --name 英语六级 --parent 学习 --color "#C2410C"
+node agent/gantt.mjs courses --from 2026-09-01 --to 2027-01-15
 ```
 
 - 所有写操作先支持 `--dry-run`，再真正写入。
@@ -187,7 +191,7 @@ agent/
   gantt.mjs               Agent CLI（tasks/add/move/done/project/delete/export/validate）
 
 schema/
-  gantt.schema.json       冻结的 API 快照 schema v1
+  gantt.schema.json       冻结的 API 快照 schema v2
   validate.mjs            服务端 + CLI 共用校验器
   README.md               字段与不变量说明
 

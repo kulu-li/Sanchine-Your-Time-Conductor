@@ -1,46 +1,34 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sanchine.local/schema/gantt.schema.json",
-  "title": "三线 Gantt snapshot",
-  "description": "Frozen API snapshot schema v1. The canonical runtime validator is schema/validate.mjs.",
+  "$id": "https://github.com/kulu-li/Sanchine-Your-Time-Conductor/schema/gantt.schema.json",
+  "title": "Sanchine Gantt snapshot v2",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "schemaVersion",
-    "revision",
-    "updatedAt",
-    "initialized",
-    "tasks",
-    "zones"
-  ],
+  "required": ["schemaVersion", "revision", "updatedAt", "initialized", "tasks", "zones", "scheduleBlocks", "courseSessions"],
   "properties": {
-    "schemaVersion": {
-      "const": 1
-    },
-    "revision": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "updatedAt": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "initialized": {
-      "type": "boolean"
-    },
+    "schemaVersion": { "const": 2 },
+    "revision": { "type": "integer", "minimum": 0 },
+    "updatedAt": { "type": "number", "minimum": 0 },
+    "initialized": { "type": "boolean" },
     "tasks": {
       "type": "array",
       "maxItems": 5000,
-      "items": {
-        "$ref": "#/$defs/task"
-      }
+      "items": { "$ref": "#/$defs/task" }
     },
     "zones": {
       "type": "array",
       "maxItems": 600,
-      "items": {
-        "$ref": "#/$defs/zone"
-      }
+      "items": { "$ref": "#/$defs/zone" }
+    },
+    "scheduleBlocks": {
+      "type": "array",
+      "maxItems": 20000,
+      "items": { "$ref": "#/$defs/scheduleBlock" }
+    },
+    "courseSessions": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": { "$ref": "#/$defs/courseSession" }
     }
   },
   "$defs": {
@@ -52,67 +40,24 @@
       "type": "string",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
     },
-    "part": {
+    "period": {
       "type": "integer",
-      "enum": [0, 1, 2]
+      "minimum": 1,
+      "maximum": 12
     },
     "task": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "id",
-        "zoneId",
-        "title",
-        "startDate",
-        "startPart",
-        "endDate",
-        "endPart",
-        "done",
-        "note",
-        "order",
-        "createdAt",
-        "updatedAt"
-      ],
+      "required": ["id", "zoneId", "title", "done", "note", "order", "createdAt", "updatedAt"],
       "properties": {
-        "id": {
-          "$ref": "#/$defs/id"
-        },
-        "zoneId": {
-          "$ref": "#/$defs/id"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "startDate": {
-          "$ref": "#/$defs/date"
-        },
-        "startPart": {
-          "$ref": "#/$defs/part"
-        },
-        "endDate": {
-          "$ref": "#/$defs/date"
-        },
-        "endPart": {
-          "$ref": "#/$defs/part"
-        },
-        "done": {
-          "type": "boolean"
-        },
-        "note": {
-          "type": "string",
-          "maxLength": 4000
-        },
-        "order": {
-          "type": "number"
-        },
-        "createdAt": {
-          "type": "number"
-        },
-        "updatedAt": {
-          "type": "number"
-        }
+        "id": { "$ref": "#/$defs/id" },
+        "zoneId": { "$ref": "#/$defs/id" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "done": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 4000 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
       }
     },
     "zone": {
@@ -120,24 +65,45 @@
       "additionalProperties": false,
       "required": ["id", "name", "parentId", "color", "order"],
       "properties": {
-        "id": {
-          "$ref": "#/$defs/id"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "parentId": {
-          "type": ["string", "null"]
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/id" }
+          ]
         },
-        "color": {
-          "type": "string",
-          "pattern": "^#[0-9A-Fa-f]{6}$"
-        },
-        "order": {
-          "type": "number"
-        }
+        "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "order": { "type": "number" }
+      }
+    },
+    "scheduleBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "taskId", "date", "startPeriod", "endPeriod"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "taskId": { "$ref": "#/$defs/id" },
+        "date": { "$ref": "#/$defs/date" },
+        "startPeriod": { "$ref": "#/$defs/period" },
+        "endPeriod": { "$ref": "#/$defs/period" }
+      }
+    },
+    "courseSession": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "teacher", "location", "note", "date", "startPeriod", "endPeriod", "createdAt", "updatedAt"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacher": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 4000 },
+        "date": { "$ref": "#/$defs/date" },
+        "startPeriod": { "$ref": "#/$defs/period" },
+        "endPeriod": { "$ref": "#/$defs/period" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
       }
     }
   }

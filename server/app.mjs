@@ -27,7 +27,9 @@ import {
 import { DatabaseSync } from "node:sqlite";
 import {
   SCHEMA_VERSION,
-  validateData,
+  isValidDate,
+  migrateLegacySnapshot,
+  validateLegacySnapshot,
   validateSnapshot,
 } from "../schema/validate.mjs";
 
@@ -77,6 +79,8 @@ db.exec(`
     initialized INTEGER NOT NULL,
     tasks_json TEXT NOT NULL,
     zones_json TEXT NOT NULL,
+    schedule_blocks_json TEXT NOT NULL DEFAULT '[]',
+    course_sessions_json TEXT NOT NULL DEFAULT '[]',
     FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
   );
   CREATE TABLE IF NOT EXISTS sessions (
@@ -111,6 +115,19 @@ db.exec(`
     FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
   );
 `);
+
+function ensureStateColumns() {
+  const columns = new Set(
+    db.prepare("PRAGMA table_info(workspace_state)").all().map((row) => row.name),
+  );
+  if (!columns.has("schedule_blocks_json")) {
+    db.exec("ALTER TABLE workspace_state ADD COLUMN schedule_blocks_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!columns.has("course_sessions_json")) {
+    db.exec("ALTER TABLE workspace_state ADD COLUMN course_sessions_json TEXT NOT NULL DEFAULT '[]'");
+  }
+}
+ensureStateColumns();
 
 function getSetupToken() {
   const fromEnv = process.env.GANTT_SETUP_TOKEN?.trim();
@@ -371,6 +388,8 @@ function rowToState(row) {
       initialized: false,
       tasks: [],
       zones: [],
+      scheduleBlocks: [],
+      courseSessions: [],
     };
   }
   return {
@@ -378,17 +397,60 @@ function rowToState(row) {
     revision: Number(row.revision) || 0,
     updatedAt: Number(row.updated_at) || 0,
     initialized: Boolean(row.initialized),
-    tasks: JSON.parse(row.tasks_json),
-    zones: JSON.parse(row.zones_json),
+    tasks: JSON.parse(row.tasks_json || "[]"),
+    zones: JSON.parse(row.zones_json || "[]"),
+    scheduleBlocks: JSON.parse(row.schedule_blocks_json || "[]"),
+    courseSessions: JSON.parse(row.course_sessions_json || "[]"),
   };
 }
 
 function createEmptyState(workspaceId) {
   db.prepare(
     `INSERT INTO workspace_state
-      (workspace_id, schema_version, revision, updated_at, initialized, tasks_json, zones_json)
-     VALUES (?, ?, 0, ?, 0, '[]', '[]')`,
+      (workspace_id, schema_version, revision, updated_at, initialized,
+       tasks_json, zones_json, schedule_blocks_json, course_sessions_json)
+     VALUES (?, ?, 0, ?, 0, '[]', '[]', '[]', '[]')`,
   ).run(workspaceId, SCHEMA_VERSION, Date.now());
+}
+
+function migrateStoredStates() {
+  const rows = db
+    .prepare("SELECT * FROM workspace_state WHERE schema_version < ?")
+    .all(SCHEMA_VERSION);
+  for (const row of rows) {
+    const legacy = {
+      schemaVersion: Number(row.schema_version) || 1,
+      revision: Number(row.revision) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      initialized: Boolean(row.initialized),
+      tasks: JSON.parse(row.tasks_json || "[]"),
+      zones: JSON.parse(row.zones_json || "[]"),
+    };
+    const check = validateLegacySnapshot(legacy);
+    if (!check.ok) {
+      throw new Error(
+        `workspace ${row.workspace_id} v1 migration failed: ${check.errors.slice(0, 10).join("; ")}`,
+      );
+    }
+    const migrated = migrateLegacySnapshot(legacy);
+    db.prepare(
+      `UPDATE workspace_state SET
+         schema_version = ?, revision = ?, updated_at = ?,
+         tasks_json = ?, zones_json = ?,
+         schedule_blocks_json = ?, course_sessions_json = ?
+       WHERE workspace_id = ?`,
+    ).run(
+      SCHEMA_VERSION,
+      migrated.revision + 1,
+      Date.now(),
+      JSON.stringify(migrated.tasks),
+      JSON.stringify(migrated.zones),
+      JSON.stringify(migrated.scheduleBlocks),
+      JSON.stringify(migrated.courseSessions),
+      row.workspace_id,
+    );
+    console.log(`[migrate] workspace ${row.workspace_id}: v1 -> v2`);
+  }
 }
 
 function createWorkspaceAndUser({
@@ -422,8 +484,9 @@ function createWorkspaceAndUser({
     if (legacyState) {
       db.prepare(
         `INSERT INTO workspace_state
-          (workspace_id, schema_version, revision, updated_at, initialized, tasks_json, zones_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          (workspace_id, schema_version, revision, updated_at, initialized,
+           tasks_json, zones_json, schedule_blocks_json, course_sessions_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         workspaceId,
         SCHEMA_VERSION,
@@ -432,6 +495,8 @@ function createWorkspaceAndUser({
         legacyState.initialized ? 1 : 0,
         JSON.stringify(legacyState.tasks),
         JSON.stringify(legacyState.zones),
+        JSON.stringify(legacyState.scheduleBlocks || []),
+        JSON.stringify(legacyState.courseSessions || []),
       );
     } else {
       createEmptyState(workspaceId);
@@ -448,26 +513,48 @@ function readLegacyState() {
   if (!existsSync(LEGACY_STATE_FILE)) return null;
   try {
     const parsed = JSON.parse(readFileSync(LEGACY_STATE_FILE, "utf8"));
-    const candidate = {
-      schemaVersion: parsed.schemaVersion ?? SCHEMA_VERSION,
+    if (parsed.schemaVersion === SCHEMA_VERSION) {
+      const candidate = {
+        schemaVersion: SCHEMA_VERSION,
+        revision: Number(parsed.revision) || 0,
+        updatedAt: Number(parsed.updatedAt) || 0,
+        initialized: Boolean(parsed.initialized),
+        tasks: parsed.tasks,
+        zones: parsed.zones,
+        scheduleBlocks: parsed.scheduleBlocks,
+        courseSessions: parsed.courseSessions,
+      };
+      const validation = validateSnapshot(candidate);
+      if (!validation.ok) {
+        throw new Error(
+          `legacy state.json is invalid: ${validation.errors.slice(0, 10).join("; ")}`,
+        );
+      }
+      return candidate;
+    }
+    const legacy = {
+      schemaVersion: 1,
       revision: Number(parsed.revision) || 0,
       updatedAt: Number(parsed.updatedAt) || 0,
       initialized: Boolean(parsed.initialized),
       tasks: parsed.tasks,
       zones: parsed.zones,
     };
-    const validation = validateSnapshot(candidate);
+    const validation = validateLegacySnapshot(legacy);
     if (!validation.ok) {
       throw new Error(
         `legacy state.json is invalid: ${validation.errors.slice(0, 10).join("; ")}`,
       );
     }
-    return candidate;
+    return migrateLegacySnapshot(legacy);
   } catch (error) {
     console.error("[setup] could not read legacy state.json:", error);
     throw error;
   }
 }
+
+migrateStoredStates();
+
 
 function mePayload(auth) {
   return {
@@ -979,7 +1066,19 @@ async function handleApi(req, res, pathname) {
       sendJson(req, res, 400, { error: "bad_body" });
       return;
     }
-    const validation = validateData(body.tasks, body.zones);
+    const scheduleBlocks = body.scheduleBlocks ?? [];
+    const courseSessions = body.courseSessions ?? [];
+    const candidate = {
+      schemaVersion: SCHEMA_VERSION,
+      revision: 0,
+      updatedAt: Date.now(),
+      initialized: true,
+      tasks: body.tasks,
+      zones: body.zones,
+      scheduleBlocks,
+      courseSessions,
+    };
+    const validation = validateSnapshot(candidate);
     if (!validation.ok) {
       sendJson(req, res, 400, {
         error: "bad_snapshot",
@@ -1009,15 +1108,18 @@ async function handleApi(req, res, pathname) {
       const updatedAt = Date.now();
       db.prepare(
         `INSERT INTO workspace_state
-          (workspace_id, schema_version, revision, updated_at, initialized, tasks_json, zones_json)
-         VALUES (?, ?, ?, ?, 1, ?, ?)
+          (workspace_id, schema_version, revision, updated_at, initialized,
+           tasks_json, zones_json, schedule_blocks_json, course_sessions_json)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
          ON CONFLICT(workspace_id) DO UPDATE SET
            schema_version = excluded.schema_version,
            revision = excluded.revision,
            updated_at = excluded.updated_at,
            initialized = 1,
            tasks_json = excluded.tasks_json,
-           zones_json = excluded.zones_json`,
+           zones_json = excluded.zones_json,
+           schedule_blocks_json = excluded.schedule_blocks_json,
+           course_sessions_json = excluded.course_sessions_json`,
       ).run(
         workspaceId,
         SCHEMA_VERSION,
@@ -1025,6 +1127,8 @@ async function handleApi(req, res, pathname) {
         updatedAt,
         JSON.stringify(body.tasks),
         JSON.stringify(body.zones),
+        JSON.stringify(scheduleBlocks),
+        JSON.stringify(courseSessions),
       );
       db.exec("COMMIT");
       sendJson(req, res, 200, {
@@ -1034,6 +1138,8 @@ async function handleApi(req, res, pathname) {
         initialized: true,
         tasks: body.tasks,
         zones: body.zones,
+        scheduleBlocks,
+        courseSessions,
       });
     } catch (error) {
       try {
@@ -1043,6 +1149,156 @@ async function handleApi(req, res, pathname) {
       }
       console.error("[state]", error);
       sendJson(req, res, 500, { error: "state_failed" });
+    }
+    return;
+  }
+
+  if (pathname === "/api/course-sessions/bulk" && req.method === "POST") {
+    if (!sameOrigin(req)) {
+      sendJson(req, res, 403, { error: "bad_origin" });
+      return;
+    }
+    const auth = authenticate(req);
+    if (!auth) {
+      sendJson(req, res, 401, { error: "unauthorized" });
+      return;
+    }
+    const body = await jsonBody(req);
+    if (!body || !Array.isArray(body.sessions)) {
+      sendJson(req, res, 400, { error: "bad_body" });
+      return;
+    }
+    const baseRevision = Number(body.baseRevision);
+    if (!Number.isFinite(baseRevision)) {
+      sendJson(req, res, 400, { error: "bad_revision" });
+      return;
+    }
+    const mode = body.mode === "upsert" ? "upsert" : "replace-range";
+    const from = String(body.from || "");
+    const to = String(body.to || "");
+    if (mode === "replace-range" && (!isValidDate(from) || !isValidDate(to) || from > to)) {
+      sendJson(req, res, 400, { error: "bad_range" });
+      return;
+    }
+
+    const workspaceId = auth.workspace.id;
+    const current = rowToState(getStateRow(workspaceId));
+    if (current.revision !== baseRevision) {
+      sendJson(req, res, 409, { error: "conflict", state: current });
+      return;
+    }
+
+    const now = Date.now();
+    const existingById = new Map(current.courseSessions.map((item) => [item.id, item]));
+    const incoming = body.sessions.map((item) => {
+      const id = typeof item.id === "string" && item.id ? item.id : randomId("course");
+      const old = existingById.get(id);
+      return {
+        id,
+        name: String(item.name || "").trim(),
+        teacher: String(item.teacher || "").trim(),
+        location: String(item.location || "").trim(),
+        note: String(item.note || ""),
+        date: String(item.date || ""),
+        startPeriod: Number(item.startPeriod),
+        endPeriod: Number(item.endPeriod),
+        createdAt: old ? Number(old.createdAt) : now,
+        updatedAt: now,
+      };
+    });
+    const incomingIds = new Set(incoming.map((item) => item.id));
+    let nextSessions;
+    let removed = 0;
+    if (mode === "replace-range") {
+      const kept = current.courseSessions.filter((item) => {
+        const inRange = item.date >= from && item.date <= to;
+        if (inRange) removed += 1;
+        return !inRange;
+      });
+      nextSessions = [...kept, ...incoming];
+    } else {
+      const byId = new Map(current.courseSessions.map((item) => [item.id, item]));
+      for (const item of incoming) {
+        if (byId.has(item.id)) byId.set(item.id, item);
+        else byId.set(item.id, item);
+      }
+      nextSessions = [...byId.values()];
+      removed = Math.max(0, current.courseSessions.length - nextSessions.length);
+    }
+    const candidate = {
+      schemaVersion: SCHEMA_VERSION,
+      revision: current.revision,
+      updatedAt: current.updatedAt,
+      initialized: current.initialized,
+      tasks: current.tasks,
+      zones: current.zones,
+      scheduleBlocks: current.scheduleBlocks,
+      courseSessions: nextSessions,
+    };
+    const validation = validateSnapshot(candidate);
+    if (!validation.ok) {
+      sendJson(req, res, 400, {
+        error: "bad_snapshot",
+        details: validation.errors.slice(0, 20),
+      });
+      return;
+    }
+    const added = incoming.filter((item) => !existingById.has(item.id)).length;
+    const updated = incoming.length - added;
+    if (body.dryRun === true) {
+      sendJson(req, res, 200, {
+        ok: true,
+        dryRun: true,
+        revision: current.revision,
+        added,
+        updated,
+        removed,
+        sessions: nextSessions.length,
+      });
+      return;
+    }
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const latest = getStateRow(workspaceId);
+      const latestRevision = latest ? Number(latest.revision) : 0;
+      if (latestRevision !== baseRevision) {
+        db.exec("ROLLBACK");
+        sendJson(req, res, 409, { error: "conflict", state: rowToState(latest) });
+        return;
+      }
+      const nextRevision = latestRevision + 1;
+      const updatedAt = Date.now();
+      db.prepare(
+        `UPDATE workspace_state SET
+           schema_version = ?, revision = ?, updated_at = ?,
+           course_sessions_json = ?
+         WHERE workspace_id = ?`,
+      ).run(
+        SCHEMA_VERSION,
+        nextRevision,
+        updatedAt,
+        JSON.stringify(nextSessions),
+        workspaceId,
+      );
+      db.exec("COMMIT");
+      sendJson(req, res, 200, {
+        ok: true,
+        revision: nextRevision,
+        updatedAt,
+        added,
+        updated,
+        removed,
+        sessions: nextSessions.length,
+      });
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      console.error("[course-bulk]", error);
+      sendJson(req, res, 500, { error: "course_bulk_failed" });
     }
     return;
   }

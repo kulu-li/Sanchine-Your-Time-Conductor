@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * 三线 Gantt agent CLI.
- *
- * It reads/writes the same snapshot API as the web app. It never edits
- * data/state.json directly, and every write is checked against the current
- * revision so an agent cannot silently overwrite a newer change.
+ * Sanchine Gantt agent CLI (schema v2).
+ * Reads/writes the same snapshot API as the web app. Every write is checked
+ * against the current revision, so an agent cannot silently overwrite a newer
+ * change.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -12,18 +11,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   SCHEMA_VERSION,
-  PART_LABELS,
+  PERIODS_PER_DAY,
   isValidDate,
-  slotOf,
-  slotToDatePart,
-  validateData,
+  taskDeadline,
   validateSnapshot,
 } from "../schema/validate.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DEFAULT_URL = "http://127.0.0.1:8787";
-const PART_ALIASES = { 早: 0, 中: 1, 晚: 2, 0: 0, 1: 1, 2: 2 };
+
 function loadDotEnv() {
   const files = [path.join(ROOT, ".env"), path.join(ROOT, "agent", ".env")];
   for (const file of files) {
@@ -39,7 +36,10 @@ function loadDotEnv() {
       if (!match) continue;
       const key = match[1];
       let value = match[2];
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
         value = value.slice(1, -1);
       }
       if (process.env[key] === undefined) process.env[key] = value;
@@ -48,8 +48,6 @@ function loadDotEnv() {
 }
 loadDotEnv();
 
-
-
 class CliError extends Error {
   constructor(code, message, details = null, exitCode = 1) {
     super(message);
@@ -57,6 +55,10 @@ class CliError extends Error {
     this.details = details;
     this.exitCode = exitCode;
   }
+}
+
+function fail(code, message, details = null, exitCode = 1) {
+  throw new CliError(code, message, details, exitCode);
 }
 
 function parseArgv(argv) {
@@ -84,10 +86,6 @@ function parseArgv(argv) {
   return args;
 }
 
-function fail(code, message, details = null, exitCode = 1) {
-  throw new CliError(code, message, details, exitCode);
-}
-
 function boolArg(value) {
   return value === true || value === "true" || value === "1";
 }
@@ -104,45 +102,77 @@ function optionalString(args, name) {
   return typeof args[name] === "string" ? args[name] : undefined;
 }
 
+function parseDateArg(value, label = "date") {
+  if (typeof value !== "string" || !isValidDate(value)) {
+    fail("usage", `--${label} 需要 YYYY-MM-DD`);
+  }
+  return value;
+}
+
+function parsePeriod(value, label) {
+  const period = Number(value);
+  if (!Number.isInteger(period) || period < 1 || period > PERIODS_PER_DAY) {
+    fail("usage", `--${label} 需要 1–12 的整数`);
+  }
+  return period;
+}
+
+function parsePeriodRange(args) {
+  const range = optionalString(args, "period");
+  if (range) {
+    const match = range.match(/^(\d{1,2})-(\d{1,2})$/);
+    if (!match) fail("usage", "--period 格式为 1-4");
+    const startPeriod = Number(match[1]);
+    const endPeriod = Number(match[2]);
+    if (
+      startPeriod < 1 ||
+      endPeriod > PERIODS_PER_DAY ||
+      endPeriod < startPeriod
+    ) {
+      fail("usage", "--period 需要 1–12，且结束不小于开始");
+    }
+    return { startPeriod, endPeriod };
+  }
+  const startPeriod = optionalString(args, "start-period")
+    ? parsePeriod(args["start-period"], "start-period")
+    : 1;
+  const endPeriod = optionalString(args, "end-period")
+    ? parsePeriod(args["end-period"], "end-period")
+    : PERIODS_PER_DAY;
+  if (endPeriod < startPeriod) {
+    fail("usage", "--end-period 不能早于 --start-period");
+  }
+  return { startPeriod, endPeriod };
+}
+
 function baseUrl(args) {
   const value = optionalString(args, "url") || process.env.GANTT_URL || DEFAULT_URL;
   return value.replace(/\/+$/, "");
 }
 
-function authHeaders(args) {
+function authHeaders() {
   const token = process.env.GANTT_TOKEN?.trim();
   if (token) return { Authorization: `Bearer ${token}` };
-  if (process.env.GANTT_PASSCODE) {
-    return { "X-Gantt-Passcode": process.env.GANTT_PASSCODE.trim() };
-  }
-  const file = optionalString(args, "passcode-file") ||
-    path.join(ROOT, "data", "passcode.txt");
-  try {
-    const value = fs.readFileSync(file, "utf8").trim();
-    if (value) return { "X-Gantt-Passcode": value };
-  } catch {
-    // fall through
-  }
   fail(
     "unauthorized",
-    "没有认证信息。设置 GANTT_TOKEN（workspace agent token）；旧部署可临时用 GANTT_PASSCODE/--passcode-file。",
+    "没有认证信息。设置 GANTT_TOKEN（workspace agent token）。",
     null,
     2,
   );
 }
 
-async function requestJson(args, method, body) {
-  const url = `${baseUrl(args)}/api/state`;
+async function requestApi(args, pathname, method = "GET", body) {
+  const url = `${baseUrl(args)}${pathname}`;
   let response;
   try {
     response = await fetch(url, {
       method,
       headers: {
-        ...authHeaders(args),
+        ...authHeaders(),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(20000),
     });
   } catch (error) {
     fail(
@@ -152,16 +182,13 @@ async function requestJson(args, method, body) {
       1,
     );
   }
-
-  if (response.status === 401) {
-    fail("unauthorized", "云端口令不对。", null, 2);
-  }
+  if (response.status === 401) fail("unauthorized", "Agent token 无效。", null, 2);
   if (response.status === 409) {
     const data = await response.json().catch(() => null);
     fail(
       "conflict",
-      `云端已更新到 revision ${data?.state?.revision ?? "?"}，本次没有写入。请重新读取后再改。`,
-      { remoteRevision: data?.state?.revision ?? null, state: data?.state ?? null },
+      `云端已更新到 revision ${data?.state?.revision ?? "?"}，本次没有写入。`,
+      { remoteRevision: data?.state?.revision ?? null },
       3,
     );
   }
@@ -170,7 +197,7 @@ async function requestJson(args, method, body) {
     const details = data?.details || data?.error || `HTTP ${response.status}`;
     fail(
       "server",
-      `服务器拒绝写入：${Array.isArray(details) ? details.join("; ") : details}`,
+      `服务器拒绝请求：${Array.isArray(details) ? details.join("; ") : details}`,
       data,
       4,
     );
@@ -178,8 +205,8 @@ async function requestJson(args, method, body) {
   return response.json();
 }
 
-async function getState(args, { quiet = false } = {}) {
-  const state = await requestJson(args, "GET");
+async function getState(args) {
+  const state = await requestApi(args, "/api/state");
   const validation = validateSnapshot({
     schemaVersion: state.schemaVersion ?? SCHEMA_VERSION,
     revision: state.revision,
@@ -187,53 +214,65 @@ async function getState(args, { quiet = false } = {}) {
     initialized: state.initialized,
     tasks: state.tasks,
     zones: state.zones,
+    scheduleBlocks: state.scheduleBlocks ?? [],
+    courseSessions: state.courseSessions ?? [],
   });
   if (!validation.ok) {
-    if (!quiet) {
-      fail("bad_remote", "云端数据不符合 schema v1。", validation.errors, 4);
-    }
-    return { ...state, validation };
+    fail("bad_remote", "云端数据不符合 schema v2。", validation.errors, 4);
   }
   return state;
 }
 
-async function commit(args, state, nextTasks, nextZones, summary) {
-  const validation = validateData(nextTasks, nextZones);
-  if (!validation.ok) {
-    fail("invalid", "修改后的数据不符合 schema v1，未写入。", validation.errors, 4);
-  }
+async function commit(args, state, next, summary) {
+  const candidate = {
+    schemaVersion: SCHEMA_VERSION,
+    revision: state.revision,
+    updatedAt: state.updatedAt,
+    initialized: state.initialized,
+    tasks: next.tasks,
+    zones: next.zones,
+    scheduleBlocks: next.scheduleBlocks,
+    courseSessions: next.courseSessions,
+  };
+  const validation = validateSnapshot(candidate);
+  if (!validation.ok) fail("invalid", "修改后的数据不符合 schema v2，未写入。", validation.errors, 4);
   if (args["dry-run"] || args.dryRun) {
     return {
       ok: true,
       dryRun: true,
       revision: state.revision,
       summary,
-      counts: { tasks: nextTasks.length, zones: nextZones.length },
+      counts: {
+        tasks: candidate.tasks.length,
+        zones: candidate.zones.length,
+        scheduleBlocks: candidate.scheduleBlocks.length,
+        courseSessions: candidate.courseSessions.length,
+      },
     };
   }
-
-  const saved = await requestJson(args, "PUT", {
+  const saved = await requestApi(args, "/api/state", "PUT", {
     schemaVersion: SCHEMA_VERSION,
     baseRevision: state.revision,
-    tasks: nextTasks,
-    zones: nextZones,
+    tasks: candidate.tasks,
+    zones: candidate.zones,
+    scheduleBlocks: candidate.scheduleBlocks,
+    courseSessions: candidate.courseSessions,
   });
-  const validationAfter = validateSnapshot(saved);
-  if (!validationAfter.ok) {
-    fail("bad_server", "服务器返回的数据不符合 schema v1。", validationAfter.errors, 4);
-  }
+  const after = validateSnapshot(saved);
+  if (!after.ok) fail("bad_server", "服务器返回的数据不符合 schema v2。", after.errors, 4);
   return {
     ok: true,
     dryRun: false,
     revision: saved.revision,
     updatedAt: saved.updatedAt,
     summary,
-    counts: { tasks: saved.tasks.length, zones: saved.zones.length },
+    counts: {
+      tasks: saved.tasks.length,
+      zones: saved.zones.length,
+      scheduleBlocks: saved.scheduleBlocks.length,
+      courseSessions: saved.courseSessions.length,
+    },
   };
-}
-
-function zoneMap(zones) {
-  return new Map(zones.map((zone) => [zone.id, zone]));
 }
 
 function childrenOf(zones, parentId) {
@@ -242,6 +281,10 @@ function childrenOf(zones, parentId) {
 
 function hasChildren(zones, zoneId) {
   return zones.some((zone) => zone.parentId === zoneId);
+}
+
+function zoneMap(zones) {
+  return new Map(zones.map((zone) => [zone.id, zone]));
 }
 
 function nextOrder(items) {
@@ -263,63 +306,22 @@ function resolveZoneByName(zones, query, { allowGroup = true } = {}) {
   const byId = zones.find((zone) => zone.id === query);
   if (byId) {
     if (!allowGroup && hasChildren(zones, byId.id)) {
-      fail(
-        "not_project",
-        `「${byId.name}」是分区，不是项目。可选子项目：${childrenOf(zones, byId.id)
-          .map((zone) => zone.name)
-          .join("、") || "无"}`,
-      );
+      fail("not_project", `「${byId.name}」是分区，不是项目。`);
     }
     return byId;
   }
-
   const matches = zones.filter((zone) => zone.name === query);
-  if (matches.length === 0) {
-    fail("not_found", `找不到分区/项目「${query}」。`, {
-      candidates: zones.map((zone) => ({ id: zone.id, name: zone.name })),
-    });
-  }
+  if (matches.length === 0) fail("not_found", `找不到分区/项目「${query}」。`);
   if (matches.length > 1) {
-    fail(
-      "ambiguous",
-      `「${query}」有 ${matches.length} 个同名项，请改用 --project-id 或 --id。`,
-      {
-        candidates: matches.map((zone) => ({
-          id: zone.id,
-          name: zone.name,
-          parentId: zone.parentId,
-        })),
-      },
-    );
+    fail("ambiguous", `「${query}」有多个同名项，请用 id。`, {
+      candidates: matches.map((zone) => ({ id: zone.id, name: zone.name })),
+    });
   }
   const match = matches[0];
   if (!allowGroup && hasChildren(zones, match.id)) {
-    fail(
-      "not_project",
-      `「${match.name}」是分区，不是项目。可选子项目：${childrenOf(zones, match.id)
-        .map((zone) => zone.name)
-        .join("、") || "无"}`,
-    );
+    fail("not_project", `「${match.name}」是分区，不是项目。`);
   }
   return match;
-}
-
-function resolveScope(state, args) {
-  const id = optionalString(args, "project-id");
-  if (id) {
-    const zone = state.zones.find((item) => item.id === id);
-    if (!zone) fail("not_found", `找不到项目 id「${id}」。`);
-    return zone;
-  }
-  return resolveZoneByName(state.zones, requireArg(args, "project", "项目名或 id"), {
-    allowGroup: true,
-  });
-}
-
-function assertSingleTimeMode(args) {
-  if (args.end !== undefined && args.length !== undefined) {
-    fail("usage", "--end 和 --length 只能二选一。");
-  }
 }
 
 function resolveProject(state, args, queryKey = "project", idKey = "project-id") {
@@ -327,109 +329,59 @@ function resolveProject(state, args, queryKey = "project", idKey = "project-id")
   if (id) {
     const zone = state.zones.find((item) => item.id === id);
     if (!zone) fail("not_found", `找不到项目 id「${id}」。`);
-    if (hasChildren(state.zones, zone.id)) {
-      fail("not_project", `「${zone.name}」是分区，不是项目。`);
-    }
+    if (hasChildren(state.zones, zone.id)) fail("not_project", `「${zone.name}」是分区，不是项目。`);
     return zone;
   }
   const query = requireArg(args, queryKey, "项目名或 id");
   return resolveZoneByName(state.zones, query, { allowGroup: false });
 }
 
-function parseWhen(value, label = "时间") {
-  if (typeof value !== "string") {
-    fail("usage", `${label}格式应为 YYYY-MM-DD/早|中|晚`);
-  }
-  const match = value.trim().match(/^(\d{4}-\d{2}-\d{2})(?:[/ ](早|中|晚|0|1|2))?$/);
-  if (!match || !isValidDate(match[1])) {
-    fail("usage", `${label}格式应为 YYYY-MM-DD/早|中|晚，收到「${value}」`);
-  }
-  const part = match[2] === undefined ? 0 : PART_ALIASES[match[2]];
-  return { date: match[1], part };
-}
-
-function formatWhen(when) {
-  return `${when.date}/${PART_LABELS[when.part]}`;
-}
-
-function parseLength(value, label = "长度") {
-  const length = Number(value);
-  if (!Number.isInteger(length) || length < 1 || length > 1000) {
-    fail("usage", `${label}必须是 1–1000 的整数（1 格 = 1/3 天）`);
-  }
-  return length;
-}
-
-function endFrom(start, length) {
-  const slot = slotOf(start.date, start.part) + length - 1;
-  return slotToDatePart(slot);
-}
-
-function durationOf(task) {
-  return slotOf(task.endDate, task.endPart) - slotOf(task.startDate, task.startPart) + 1;
-}
-
-function assertTimeRange(start, end, label = "任务") {
-  if (slotOf(end.date, end.part) < slotOf(start.date, start.part)) {
-    fail("usage", `${label}的结束时间不能早于开始时间。`);
-  }
+function scopeZoneIds(zones, zone) {
+  const ids = new Set([zone.id]);
+  for (const child of childrenOf(zones, zone.id)) ids.add(child.id);
+  return ids;
 }
 
 function taskProjectName(state, task) {
   return zoneMap(state.zones).get(task.zoneId)?.name || task.zoneId;
 }
 
-function sortTasks(tasks) {
+function blocksOf(state, taskId) {
+  return state.scheduleBlocks
+    .filter((block) => block.taskId === taskId)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startPeriod - b.startPeriod);
+}
+
+function taskFirstDate(state, task) {
+  return blocksOf(state, task.id)[0]?.date ?? "9999-12-31";
+}
+
+function taskDeadlineOf(state, task) {
+  return taskDeadline(task.id, state.scheduleBlocks);
+}
+
+function sortTasks(state, tasks) {
   return [...tasks].sort((a, b) => {
-    const slotDiff =
-      slotOf(a.startDate, a.startPart) - slotOf(b.startDate, b.startPart);
-    if (slotDiff !== 0) return slotDiff;
+    const dateDiff = taskFirstDate(state, a).localeCompare(taskFirstDate(state, b));
+    if (dateDiff !== 0) return dateDiff;
     return (Number(a.order) || 0) - (Number(b.order) || 0);
   });
 }
 
-function printTask(task, state) {
-  const start = `${task.startDate}/${PART_LABELS[task.startPart]}`;
-  const end = `${task.endDate}/${PART_LABELS[task.endPart]}`;
-  const range = start === end ? start : `${start} → ${end}`;
-  const mark = task.done ? "[x]" : "[ ]";
-  console.log(`${mark} ${range}  ${taskProjectName(state, task)}  ${task.title}`);
+function formatBlocks(state, task) {
+  const blocks = blocksOf(state, task.id);
+  if (blocks.length === 0) return "未安排";
+  return blocks.map((block) => `${block.date} ${block.startPeriod}-${block.endPeriod}`).join("；");
 }
 
-function printProjects(state, args) {
-  const tops = state.zones
-    .filter((zone) => zone.parentId === null)
-    .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-  for (const top of tops) {
-    const children = childrenOf(state.zones, top.id);
-    if (children.length === 0) {
-      const count = state.tasks.filter((task) => task.zoneId === top.id).length;
-      console.log(`${top.name}  (${count} 个子任务)  [${top.id}]`);
-      continue;
-    }
-    console.log(`${top.name}  [分区 ${top.id}]`);
-    for (const child of children.sort(
-      (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0),
-    )) {
-      const count = state.tasks.filter((task) => task.zoneId === child.id).length;
-      console.log(`  - ${child.name}  (${count} 个子任务)  [${child.id}]`);
-    }
-  }
-}
-
-function stateSummary(state) {
-  return {
-    schemaVersion: state.schemaVersion ?? SCHEMA_VERSION,
-    revision: state.revision,
-    initialized: state.initialized,
-    tasks: state.tasks.length,
-    zones: state.zones.length,
-    updatedAt: state.updatedAt,
-  };
+function printTask(state, task) {
+  console.log(
+    `${task.done ? "[x]" : "[ ]"} ${formatBlocks(state, task)}  ${taskProjectName(state, task)}  ${task.title}  [${task.id}]`,
+  );
 }
 
 function printResult(args, result) {
-  if (boolArg(args.json) || boolArg(args["json"])) {
+  if (boolArg(args.json)) {
     console.log(JSON.stringify(result, null, 2));
     return;
   }
@@ -445,470 +397,389 @@ function printError(error, json) {
   if (json) {
     console.log(
       JSON.stringify(
-        {
-          ok: false,
-          code: error.code || "error",
-          message: error.message,
-          details: error.details || null,
-        },
+        { ok: false, code: error.code || "error", message: error.message, details: error.details || null },
         null,
         2,
       ),
     );
   } else {
     console.error(`错误 [${error.code || "error"}]: ${error.message}`);
-    if (error.details) {
-      if (Array.isArray(error.details)) {
-        for (const detail of error.details.slice(0, 20)) console.error(`- ${detail}`);
-      } else if (typeof error.details === "object" && error.details.candidates) {
-        for (const candidate of error.details.candidates.slice(0, 20)) {
-          console.error(`- ${candidate.name ?? ""} [${candidate.id ?? ""}]`);
-        }
-      }
+    if (Array.isArray(error.details)) {
+      for (const detail of error.details.slice(0, 20)) console.error(`- ${detail}`);
     }
   }
 }
 
 function printHelp() {
-  console.log(`三线 Gantt agent CLI
+  console.log(`三线 Gantt agent CLI (schema v2)
 
 用法：
   node agent/gantt.mjs <command> [options]
 
-命令：
+任务：
   state                         查看 revision / 数量
   projects                      列出分区和项目
-  tasks [--project X] [--from D] [--to D] [--done|--todo] [--json]
-  add-task --project X --title T --start D/早|中|晚 [--length N | --end D/早|中|晚] [--note S]
-  update-task --id ID [--title T] [--note S] [--project X] [--start ...] [--end ... | --length N] [--done|--undone]
-  move-task --id ID --start D/早|中|晚 [--end ... | --length N]
+  tasks [--project X] [--from D] [--to D] [--todo|--done] [--json]
+  add-task --project X --title T [--note S] [--date D --period 1-4 | --start-period N --end-period N]
+  update-task --id ID [--title T] [--note S] [--project X] [--done|--undone]
+  schedule --id ID --date D --period 1-4
+  unschedule --id ID [--block-id ID]
   done --id ID [--undo]
+  delete-task --id ID [--yes]
+
+项目/分区：
   add-project --name N [--parent X] [--color '#RRGGBB']
   update-project --id ID [--name N] [--color '#RRGGBB'] [--order N]
-  delete-task --id ID [--yes]
-  delete-project --id ID [--yes]   # 分组不能删；子任务移到 other
+  delete-project --id ID [--yes]
+
+课程（给 AI 批量导入用）：
+  courses [--from D] [--to D] [--json]
+  import-courses --file FILE --from D --to D [--mode replace-range|upsert] [--dry-run]
+
+其他：
   export [--file PATH]
-  validate                      校验云端 schema
+  validate
+  help
 
-通用选项：
-  --url URL                     默认 http://127.0.0.1:8787 或 GANTT_URL
-  GANTT_TOKEN / GANTT_URL       推荐：workspace agent token + 部署地址
-  --passcode-file PATH          旧部署兼容：data/passcode.txt 或 GANTT_PASSCODE
-  --project-id ID               同名项目/分区时用 id 消歧
-  --parent-id ID                同名父分区时用 id
-  --dry-run                     只显示结果，不写云端
-  --json                        机器可读输出
-  --yes                         确认删除
+通用：
+  --url URL / GANTT_URL
+  GANTT_TOKEN
+  --dry-run
+  --json
+  --yes
 
-时间：
-  --start 2026-10-22/晚         日期 + 早/中/晚（也接受 0/1/2）
-  日期不带时段默认早。
-  --length 2                    跨 2 个 1/3 天格；不写默认 1 格。
+日期：YYYY-MM-DD；课节：1–12（上午 1–4，下午 5–8，晚上 9–12）。
+任务的 DDL 自动取最后一个日程块的日期，不单独填写。
 `);
 }
 
 async function commandState(args) {
   const state = await getState(args);
-  const summary = stateSummary(state);
+  const summary = {
+    schemaVersion: state.schemaVersion,
+    revision: state.revision,
+    initialized: state.initialized,
+    tasks: state.tasks.length,
+    zones: state.zones.length,
+    scheduleBlocks: state.scheduleBlocks.length,
+    courseSessions: state.courseSessions.length,
+    updatedAt: state.updatedAt,
+  };
   if (boolArg(args.json)) {
     console.log(JSON.stringify({ ok: true, ...summary }, null, 2));
     return;
   }
   console.log(`revision ${summary.revision}`);
-  console.log(`schema v${summary.schemaVersion} · ${summary.tasks} 个子任务 · ${summary.zones} 个分区/项目`);
-  console.log(`initialized ${summary.initialized ? "yes" : "no"} · updated ${new Date(summary.updatedAt).toISOString()}`);
+  console.log(`schema v${summary.schemaVersion} · ${summary.tasks} 个任务 · ${summary.zones} 个分区/项目`);
+  console.log(`${summary.scheduleBlocks} 个日程块 · ${summary.courseSessions} 个课程场次`);
 }
 
 async function commandProjects(args) {
   const state = await getState(args);
-  if (boolArg(args.json)) {
-    console.log(JSON.stringify({ ok: true, revision: state.revision, zones: state.zones }, null, 2));
-    return;
+  const tops = state.zones
+    .filter((zone) => zone.parentId === null)
+    .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+  for (const top of tops) {
+    const children = childrenOf(state.zones, top.id);
+    if (children.length === 0) {
+      const count = state.tasks.filter((task) => task.zoneId === top.id).length;
+      console.log(`${top.name}  (${count} 个任务)  [${top.id}]`);
+      continue;
+    }
+    console.log(`${top.name}  [分区 ${top.id}]`);
+    for (const child of children.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))) {
+      const count = state.tasks.filter((task) => task.zoneId === child.id).length;
+      console.log(`  - ${child.name}  (${count} 个任务)  [${child.id}]`);
+    }
   }
-  printProjects(state, args);
 }
 
 async function commandTasks(args) {
   const state = await getState(args);
-  let rows = state.tasks;
-  if (args.project || args["project-id"]) {
-    const project = resolveScope(state, args);
-    const scope = new Set([project.id]);
-    for (const child of childrenOf(state.zones, project.id)) scope.add(child.id);
-    rows = rows.filter((task) => scope.has(task.zoneId));
-  }
-  if (typeof args.from === "string") {
-    const from = parseWhen(args.from, "--from").date;
-    rows = rows.filter((task) => task.endDate >= from);
-  }
-  if (typeof args.to === "string") {
-    const to = parseWhen(args.to, "--to").date;
-    rows = rows.filter((task) => task.startDate <= to);
-  }
-  if (boolArg(args.done)) rows = rows.filter((task) => task.done);
-  if (boolArg(args.todo)) rows = rows.filter((task) => !task.done);
-  const limit = args.limit === undefined ? 200 : Number(args.limit);
-  if (!Number.isInteger(limit) || limit < 1) fail("usage", "--limit 必须是正整数");
-  rows = sortTasks(rows).slice(0, limit);
-
+  const project = optionalString(args, "project") || optionalString(args, "project-id");
+  const zone = project
+    ? state.zones.find((item) => item.id === project) || resolveZoneByName(state.zones, project)
+    : null;
+  const scope = zone ? scopeZoneIds(state.zones, zone) : null;
+  const from = optionalString(args, "from");
+  const to = optionalString(args, "to");
+  if (from && !isValidDate(from)) fail("usage", "--from 需要 YYYY-MM-DD");
+  if (to && !isValidDate(to)) fail("usage", "--to 需要 YYYY-MM-DD");
+  const done = args.done === true ? true : args.todo === true ? false : null;
+  const list = sortTasks(
+    state,
+    state.tasks.filter((task) => {
+      if (scope && !scope.has(task.zoneId)) return false;
+      if (done !== null && task.done !== done) return false;
+      if (from || to) {
+        const blocks = blocksOf(state, task.id);
+        if (!blocks.some((block) => (!from || block.date >= from) && (!to || block.date <= to))) return false;
+      }
+      return true;
+    }),
+  );
   if (boolArg(args.json)) {
-    console.log(JSON.stringify({ ok: true, revision: state.revision, tasks: rows }, null, 2));
+    console.log(JSON.stringify({ ok: true, revision: state.revision, tasks: list.map((task) => ({
+      ...task,
+      deadline: taskDeadlineOf(state, task),
+      blocks: blocksOf(state, task.id),
+      project: taskProjectName(state, task),
+    })) }, null, 2));
     return;
   }
-  if (rows.length === 0) {
-    console.log("没有匹配的子任务。");
-    return;
-  }
-  for (const task of rows) printTask(task, state);
-  console.log(`\n共 ${rows.length} 条（revision ${state.revision}）`);
+  for (const task of list) printTask(state, task);
+  console.log(`\n共 ${list.length} 条（revision ${state.revision}）`);
 }
 
 async function commandAddTask(args) {
   const state = await getState(args);
   const project = resolveProject(state, args);
-  const title = requireArg(args, "title", "子任务标题");
-  if (title.length > 200) fail("usage", "标题最多 200 字");
-  assertSingleTimeMode(args);
-  const start = parseWhen(requireArg(args, "start", "开始时间"));
-  let end;
-  if (args.end !== undefined) {
-    end = parseWhen(String(args.end), "--end");
-  } else {
-    end = endFrom(start, args.length === undefined ? 1 : parseLength(args.length));
-  }
-  assertTimeRange(start, end);
-  const note = optionalString(args, "note") ?? "";
-  if (note.length > 4000) fail("usage", "备注最多 4000 字");
-  const now = Date.now();
+  const title = requireArg(args, "title", "任务标题").slice(0, 200);
+  const note = optionalString(args, "note") || "";
   const used = new Set(state.tasks.map((task) => task.id));
   const task = {
     id: newId("task", used),
     zoneId: project.id,
     title,
-    startDate: start.date,
-    startPart: start.part,
-    endDate: end.date,
-    endPart: end.part,
     done: false,
     note,
     order: nextOrder(state.tasks.filter((item) => item.zoneId === project.id)),
-    createdAt: now,
-    updatedAt: now,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
   };
-  const nextTasks = [...state.tasks, task];
-  const result = await commit(
-    args,
-    state,
-    nextTasks,
-    state.zones,
-    `新增「${project.name} / ${title}」${formatWhen(start)} → ${formatWhen(end)}`,
-  );
-  if (boolArg(args.json)) {
-    console.log(JSON.stringify({ ...result, task }, null, 2));
-  } else {
-    printResult(args, result);
-    if (!result.dryRun) console.log(`id: ${task.id}`);
+  const scheduleBlocks = [...state.scheduleBlocks];
+  const date = optionalString(args, "date");
+  if (date) {
+    const periods = parsePeriodRange(args);
+    const block = {
+      id: newId("blk", new Set(scheduleBlocks.map((item) => item.id))),
+      taskId: task.id,
+      date: parseDateArg(date),
+      startPeriod: periods.startPeriod,
+      endPeriod: periods.endPeriod,
+    };
+    scheduleBlocks.push(block);
   }
+  const result = await commit(args, state, {
+    ...state,
+    tasks: [...state.tasks, task],
+    scheduleBlocks,
+  }, `新增任务「${title}」${date ? ` · ${date} ${parsePeriodRange(args).startPeriod}-${parsePeriodRange(args).endPeriod}` : " · 未安排"}`);
+  printResult(args, result);
 }
 
 async function commandUpdateTask(args) {
   const state = await getState(args);
-  const id = requireArg(args, "id", "子任务 id");
+  const id = requireArg(args, "id", "任务 id");
   const task = state.tasks.find((item) => item.id === id);
-  if (!task) fail("not_found", `找不到子任务 id「${id}」。`);
-
+  if (!task) fail("not_found", `找不到任务「${id}」。`);
   const next = { ...task };
-  const changed = [];
-  if (args.title !== undefined) {
-    const title = String(args.title).trim();
-    if (!title || title.length > 200) fail("usage", "标题必须在 1–200 字");
-    next.title = title;
-    changed.push("标题");
+  if (optionalString(args, "title")) next.title = args.title.trim().slice(0, 200);
+  if (optionalString(args, "note") !== undefined) next.note = args.note;
+  if (args.done === true) next.done = true;
+  if (args.undone === true) next.done = false;
+  if (optionalString(args, "project") || optionalString(args, "project-id")) {
+    next.zoneId = resolveProject(state, args).id;
   }
-  if (args.note !== undefined) {
-    const note = String(args.note);
-    if (note.length > 4000) fail("usage", "备注最多 4000 字");
-    next.note = note;
-    changed.push("备注");
-  }
-  if (args.project || args["project-id"]) {
-    const project = resolveProject(state, args);
-    next.zoneId = project.id;
-    next.order = nextOrder(
-      state.tasks.filter((item) => item.zoneId === project.id && item.id !== id),
-    );
-    changed.push("项目");
-  }
-  if (args.start !== undefined || args.end !== undefined || args.length !== undefined) {
-    assertSingleTimeMode(args);
-    const start = args.start !== undefined
-      ? parseWhen(String(args.start), "--start")
-      : { date: task.startDate, part: task.startPart };
-    let end;
-    if (args.end !== undefined) {
-      end = parseWhen(String(args.end), "--end");
-    } else if (args.length !== undefined) {
-      end = endFrom(start, parseLength(args.length));
-    } else {
-      end = endFrom(start, durationOf(task));
-    }
-    assertTimeRange(start, end);
-    next.startDate = start.date;
-    next.startPart = start.part;
-    next.endDate = end.date;
-    next.endPart = end.part;
-    changed.push("时间");
-  }
-  if (boolArg(args.done)) {
-    next.done = true;
-    changed.push("完成");
-  }
-  if (boolArg(args.undone)) {
-    next.done = false;
-    changed.push("未完成");
-  }
-  if (changed.length === 0) fail("usage", "没有要修改的字段。");
-
   next.updatedAt = Date.now();
-  const nextTasks = state.tasks.map((item) => (item.id === id ? next : item));
-  const result = await commit(
-    args,
-    state,
-    nextTasks,
-    state.zones,
-    `更新「${next.title}」：${changed.join("、")}`,
-  );
-  if (boolArg(args.json)) console.log(JSON.stringify({ ...result, task: next }, null, 2));
-  else printResult(args, result);
+  const result = await commit(args, state, {
+    ...state,
+    tasks: state.tasks.map((item) => (item.id === id ? next : item)),
+  }, `更新任务「${next.title}」`);
+  printResult(args, result);
 }
 
-async function commandMoveTask(args) {
+async function commandSchedule(args) {
   const state = await getState(args);
-  const id = requireArg(args, "id", "子任务 id");
+  const id = requireArg(args, "id", "任务 id");
   const task = state.tasks.find((item) => item.id === id);
-  if (!task) fail("not_found", `找不到子任务 id「${id}」。`);
-  assertSingleTimeMode(args);
-  const start = parseWhen(requireArg(args, "start", "开始时间"));
-  let end;
-  if (args.end !== undefined) end = parseWhen(String(args.end), "--end");
-  else if (args.length !== undefined) end = endFrom(start, parseLength(args.length));
-  else end = endFrom(start, durationOf(task));
-  assertTimeRange(start, end);
-  const next = {
-    ...task,
-    startDate: start.date,
-    startPart: start.part,
-    endDate: end.date,
-    endPart: end.part,
-    updatedAt: Date.now(),
+  if (!task) fail("not_found", `找不到任务「${id}」。`);
+  const date = parseDateArg(requireArg(args, "date"), "date");
+  const periods = parsePeriodRange(args);
+  const block = {
+    id: newId("blk", new Set(state.scheduleBlocks.map((item) => item.id))),
+    taskId: id,
+    date,
+    startPeriod: periods.startPeriod,
+    endPeriod: periods.endPeriod,
   };
-  const nextTasks = state.tasks.map((item) => (item.id === id ? next : item));
-  const result = await commit(
-    args,
-    state,
-    nextTasks,
-    state.zones,
-    `移动「${task.title}」到 ${formatWhen(start)} → ${formatWhen(end)}`,
-  );
-  if (boolArg(args.json)) console.log(JSON.stringify({ ...result, task: next }, null, 2));
-  else printResult(args, result);
+  const result = await commit(args, state, {
+    ...state,
+    scheduleBlocks: [...state.scheduleBlocks, block],
+  }, `安排「${task.title}」${date} ${block.startPeriod}-${block.endPeriod}`);
+  printResult(args, result);
+}
+
+async function commandUnschedule(args) {
+  const state = await getState(args);
+  const id = requireArg(args, "id", "任务 id");
+  const task = state.tasks.find((item) => item.id === id);
+  if (!task) fail("not_found", `找不到任务「${id}」。`);
+  const blockId = optionalString(args, "block-id");
+  const nextBlocks = state.scheduleBlocks.filter((block) => {
+    if (block.taskId !== id) return true;
+    if (blockId) return block.id !== blockId;
+    return false;
+  });
+  if (nextBlocks.length === state.scheduleBlocks.length) {
+    fail("not_found", "没有找到要移除的日程块。");
+  }
+  const result = await commit(args, state, { ...state, scheduleBlocks: nextBlocks }, `取消「${task.title}」的日程`);
+  printResult(args, result);
 }
 
 async function commandDone(args) {
   const state = await getState(args);
-  const id = requireArg(args, "id", "子任务 id");
+  const id = requireArg(args, "id", "任务 id");
   const task = state.tasks.find((item) => item.id === id);
-  if (!task) fail("not_found", `找不到子任务 id「${id}」。`);
-  const done = !boolArg(args.undo);
-  if (task.done === done) {
-    console.log(`「${task.title}」已经是${done ? "已完成" : "未完成"}。`);
-    return;
-  }
-  const next = { ...task, done, updatedAt: Date.now() };
-  const nextTasks = state.tasks.map((item) => (item.id === id ? next : item));
-  const result = await commit(
-    args,
-    state,
-    nextTasks,
-    state.zones,
-    `${done ? "完成" : "取消完成"}「${task.title}」`,
-  );
-  if (boolArg(args.json)) console.log(JSON.stringify({ ...result, task: next }, null, 2));
-  else printResult(args, result);
+  if (!task) fail("not_found", `找不到任务「${id}」。`);
+  const done = args.undo === true ? false : true;
+  const result = await commit(args, state, {
+    ...state,
+    tasks: state.tasks.map((item) =>
+      item.id === id ? { ...item, done, updatedAt: Date.now() } : item,
+    ),
+  }, `${done ? "完成" : "取消完成"}「${task.title}」`);
+  printResult(args, result);
 }
 
 async function commandAddProject(args) {
   const state = await getState(args);
-  const name = requireArg(args, "name", "项目名称");
-  if (name.length > 80) fail("usage", "项目名最多 80 字");
-  let parent = null;
-  if (args.parent || args["parent-id"]) {
-    if (args["parent-id"]) {
-      parent = state.zones.find((zone) => zone.id === args["parent-id"]);
-      if (!parent) fail("not_found", `找不到父分区 id「${args["parent-id"]}」。`);
-    } else {
-      parent = resolveZoneByName(state.zones, String(args.parent), { allowGroup: true });
-    }
-    if (parent.parentId !== null) fail("usage", "父分区必须是顶级分区，最多两层。");
-  }
-  const color = optionalString(args, "color") || parent?.color || "#6B7280";
-  if (!/^#[0-9A-Fa-f]{6}$/.test(color)) fail("usage", "--color 需要 #RRGGBB");
-  if (name === "其他" && state.zones.some((zone) => zone.id === "other")) {
-    fail("exists", "兜底项目「其他」已经存在。");
-  }
-  if (name === "其他" && parent) {
-    fail("usage", "「其他」必须是顶级兜底项目，不能挂在分区下面。");
-  }
-  const used = new Set(state.zones.map((zone) => zone.id));
+  const name = requireArg(args, "name", "名称").slice(0, 80);
+  const parentQuery = optionalString(args, "parent");
+  const parent = parentQuery ? resolveZoneByName(state.zones, parentQuery) : null;
+  if (parent && parent.parentId !== null) fail("usage", "父级必须是顶级分区。");
+  const siblings = state.zones.filter((zone) => zone.parentId === (parent?.id ?? null));
+  if (siblings.some((zone) => zone.name === name)) fail("exists", `同级已有「${name}」。`);
   const zone = {
-    id: name === "其他" ? "other" : newId("project", used),
+    id: name === "其他" ? "other" : newId("zone", new Set(state.zones.map((item) => item.id))),
     name,
     parentId: parent?.id ?? null,
-    color,
-    order: nextOrder(state.zones.filter((item) => item.parentId === (parent?.id ?? null))),
+    color: optionalString(args, "color") || parent?.color || "#6B7280",
+    order: nextOrder(siblings),
   };
-  const warning = parent && !hasChildren(state.zones, parent.id)
-    ? `（「${parent.name}」会变成分区，原来的直属任务会显示为直属）`
-    : "";
-  const result = await commit(
-    args,
-    state,
-    state.tasks,
-    [...state.zones, zone],
-    `新增${parent ? "子项目" : "顶级项目"}「${name}」${warning}`,
-  );
-  if (boolArg(args.json)) console.log(JSON.stringify({ ...result, zone }, null, 2));
-  else printResult(args, result);
+  const result = await commit(args, state, { ...state, zones: [...state.zones, zone] }, `新增项目「${name}」`);
+  printResult(args, result);
 }
 
 async function commandUpdateProject(args) {
   const state = await getState(args);
   const id = requireArg(args, "id", "项目 id");
   const zone = state.zones.find((item) => item.id === id);
-  if (!zone) fail("not_found", `找不到项目 id「${id}」。`);
+  if (!zone) fail("not_found", `找不到项目「${id}」。`);
   const next = { ...zone };
-  const changed = [];
-  if (args.name !== undefined) {
-    const name = String(args.name).trim();
-    if (!name || name.length > 80) fail("usage", "项目名必须在 1–80 字");
-    next.name = name;
-    changed.push("名称");
+  if (optionalString(args, "name")) next.name = args.name.trim().slice(0, 80);
+  if (optionalString(args, "color")) next.color = args.color;
+  if (optionalString(args, "order")) next.order = Number(args.order);
+  if (state.zones.some((item) => item.parentId === zone.parentId && item.id !== id && item.name === next.name)) {
+    fail("exists", `同级已有「${next.name}」。`);
   }
-  if (args.color !== undefined) {
-    if (!/^#[0-9A-Fa-f]{6}$/.test(String(args.color))) fail("usage", "--color 需要 #RRGGBB");
-    next.color = String(args.color);
-    changed.push("颜色");
-  }
-  if (args.order !== undefined) {
-    const order = Number(args.order);
-    if (!Number.isFinite(order)) fail("usage", "--order 需要数字");
-    next.order = order;
-    changed.push("排序");
-  }
-  if (changed.length === 0) fail("usage", "没有要修改的字段。");
-  const nextZones = state.zones.map((item) => (item.id === id ? next : item));
-  const result = await commit(
-    args,
-    state,
-    state.tasks,
-    nextZones,
-    `更新项目「${next.name}」：${changed.join("、")}`,
-  );
-  if (boolArg(args.json)) console.log(JSON.stringify({ ...result, zone: next }, null, 2));
-  else printResult(args, result);
+  const result = await commit(args, state, {
+    ...state,
+    zones: state.zones.map((item) => (item.id === id ? next : item)),
+  }, `更新项目「${next.name}」`);
+  printResult(args, result);
 }
 
 async function commandDeleteTask(args) {
   const state = await getState(args);
-  const id = requireArg(args, "id", "子任务 id");
+  const id = requireArg(args, "id", "任务 id");
   const task = state.tasks.find((item) => item.id === id);
-  if (!task) fail("not_found", `找不到子任务 id「${id}」。`);
-  if (!boolArg(args.yes) && !boolArg(args["dry-run"])) {
-    fail("confirm", `删除「${task.title}」需要加 --yes（可先用 --dry-run 预览）。`);
-  }
-  const nextTasks = state.tasks.filter((item) => item.id !== id);
-  const result = await commit(
-    args,
-    state,
-    nextTasks,
-    state.zones,
-    `删除子任务「${task.title}」`,
-  );
-  if (boolArg(args.json)) console.log(JSON.stringify({ ...result, deleted: task }, null, 2));
-  else printResult(args, result);
+  if (!task) fail("not_found", `找不到任务「${id}」。`);
+  if (!boolArg(args.yes) && !args["dry-run"]) fail("confirm", "删除任务需要 --yes。");
+  const result = await commit(args, state, {
+    ...state,
+    tasks: state.tasks.filter((item) => item.id !== id),
+    scheduleBlocks: state.scheduleBlocks.filter((block) => block.taskId !== id),
+  }, `删除任务「${task.title}」`);
+  printResult(args, result);
 }
 
 async function commandDeleteProject(args) {
   const state = await getState(args);
-  const id = requireArg(args, "id", "项目 id");
+  const id = requireArg(args, "id", "项目/分区 id");
   const zone = state.zones.find((item) => item.id === id);
-  if (!zone) fail("not_found", `找不到项目 id「${id}」。`);
-  if (zone.id === "other") fail("protected", "「其他」是兜底项目，不能删除。");
-  if (hasChildren(state.zones, zone.id)) {
-    fail("has_children", `「${zone.name}」是分区，请先逐个删除子项目。`);
-  }
-  const other = state.zones.find((item) => item.id === "other");
-  if (!other) fail("not_found", "找不到「其他」兜底项目，不能安全迁移子任务。");
-  if (!boolArg(args.yes) && !boolArg(args["dry-run"])) {
-    fail("confirm", `删除项目「${zone.name}」需要加 --yes（可先用 --dry-run 预览）。`);
-  }
-  const affected = state.tasks.filter((task) => task.zoneId === zone.id);
-  let order = nextOrder(state.tasks.filter((task) => task.zoneId === other.id));
-  const now = Date.now();
-  const nextTasks = state.tasks.map((task) => {
-    if (task.zoneId !== zone.id) return task;
-    const moved = { ...task, zoneId: other.id, order, updatedAt: now };
-    order += 10;
-    return moved;
-  });
-  const nextZones = state.zones.filter((item) => item.id !== zone.id);
-  const result = await commit(
-    args,
-    state,
-    nextTasks,
-    nextZones,
-    `删除项目「${zone.name}」，${affected.length} 个子任务移到「${other.name}」`,
-  );
+  if (!zone) fail("not_found", `找不到项目「${id}」。`);
+  if (zone.id === "other") fail("protected", "「其他」不能删除。");
+  if (!boolArg(args.yes) && !args["dry-run"]) fail("confirm", "删除项目需要 --yes。");
+  const ids = scopeZoneIds(state.zones, zone);
+  const nextTasks = state.tasks.filter((task) => !ids.has(task.zoneId));
+  const deletedTaskIds = new Set(state.tasks.filter((task) => ids.has(task.zoneId)).map((task) => task.id));
+  const result = await commit(args, state, {
+    ...state,
+    zones: state.zones.filter((item) => !ids.has(item.id)),
+    tasks: nextTasks,
+    scheduleBlocks: state.scheduleBlocks.filter((block) => !deletedTaskIds.has(block.taskId)),
+  }, `删除「${zone.name}」及其 ${deletedTaskIds.size} 个任务`);
+  printResult(args, result);
+}
+
+async function commandCourses(args) {
+  const state = await getState(args);
+  const from = optionalString(args, "from");
+  const to = optionalString(args, "to");
+  const list = [...state.courseSessions]
+    .filter((course) => (!from || course.date >= from) && (!to || course.date <= to))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startPeriod - b.startPeriod || a.name.localeCompare(b.name));
   if (boolArg(args.json)) {
-    console.log(JSON.stringify({ ...result, deletedZone: zone, movedTasks: affected.length }, null, 2));
-  } else {
-    printResult(args, result);
+    console.log(JSON.stringify({ ok: true, revision: state.revision, courses: list }, null, 2));
+    return;
   }
+  for (const course of list) {
+    console.log(`${course.date} ${course.startPeriod}-${course.endPeriod}  ${course.name}  ${course.teacher || ""}  ${course.location || ""}  [${course.id}]`);
+  }
+  console.log(`\n共 ${list.length} 个课程场次（revision ${state.revision}）`);
+}
+
+async function commandImportCourses(args) {
+  const state = await getState(args);
+  const file = requireArg(args, "file", "JSON 文件");
+  const from = parseDateArg(requireArg(args, "from", "开始日期"), "from");
+  const to = parseDateArg(requireArg(args, "to", "结束日期"), "to");
+  const raw = JSON.parse(fs.readFileSync(path.resolve(file), "utf8"));
+  const sessions = Array.isArray(raw) ? raw : raw.sessions;
+  if (!Array.isArray(sessions)) fail("usage", "文件必须是数组，或 { sessions: [...] }");
+  const mode = optionalString(args, "mode") || "replace-range";
+  if (mode !== "replace-range" && mode !== "upsert") fail("usage", "--mode 只能是 replace-range 或 upsert");
+  const result = await requestApi(args, "/api/course-sessions/bulk", "POST", {
+    baseRevision: state.revision,
+    mode,
+    from,
+    to,
+    sessions,
+    dryRun: boolArg(args["dry-run"]) || boolArg(args.dryRun),
+  });
+  console.log(JSON.stringify(result, null, 2));
 }
 
 async function commandExport(args) {
   const state = await getState(args);
-  const serialized = JSON.stringify(state, null, 2);
-  if (typeof args.file === "string" && args.file) {
-    fs.writeFileSync(path.resolve(args.file), serialized + "\n");
-    if (boolArg(args.json)) {
-      console.log(JSON.stringify({ ok: true, file: path.resolve(args.file), revision: state.revision }, null, 2));
-    } else {
-      console.log(`已导出 revision ${state.revision} 到 ${path.resolve(args.file)}`);
-    }
-    return;
-  }
-  if (boolArg(args.json)) {
-    console.log(JSON.stringify({ ok: true, revision: state.revision, snapshot: state }, null, 2));
+  const file = optionalString(args, "file");
+  const json = JSON.stringify(state, null, 2);
+  if (file) {
+    fs.writeFileSync(path.resolve(file), json + "\n");
+    console.log(`已导出 ${file}`);
   } else {
-    console.log(serialized);
+    console.log(json);
   }
 }
 
 async function commandValidate(args) {
-  const state = await requestJson(args, "GET");
+  const state = await getState(args);
   const validation = validateSnapshot({
-    schemaVersion: state.schemaVersion ?? SCHEMA_VERSION,
+    schemaVersion: state.schemaVersion,
     revision: state.revision,
     updatedAt: state.updatedAt,
     initialized: state.initialized,
     tasks: state.tasks,
     zones: state.zones,
+    scheduleBlocks: state.scheduleBlocks,
+    courseSessions: state.courseSessions,
   });
   if (boolArg(args.json)) {
     console.log(JSON.stringify({ ok: validation.ok, revision: state.revision, errors: validation.errors }, null, 2));
   } else if (validation.ok) {
-    console.log(`schema v${SCHEMA_VERSION} 校验通过 · revision ${state.revision} · ${state.tasks.length} 个任务 · ${state.zones.length} 个分区/项目`);
+    console.log(`schema v${SCHEMA_VERSION} 校验通过 · revision ${state.revision} · ${state.tasks.length} 个任务 · ${state.zones.length} 个分区/项目 · ${state.scheduleBlocks.length} 个日程块 · ${state.courseSessions.length} 个课程场次`);
   } else {
     console.error(`schema 校验失败（${validation.errors.length} 项）：`);
     for (const error of validation.errors.slice(0, 50)) console.error(`- ${error}`);
@@ -925,47 +796,23 @@ async function main() {
   }
   try {
     switch (command) {
-      case "state":
-        await commandState(args);
-        break;
-      case "projects":
-        await commandProjects(args);
-        break;
-      case "tasks":
-        await commandTasks(args);
-        break;
-      case "add-task":
-        await commandAddTask(args);
-        break;
-      case "update-task":
-        await commandUpdateTask(args);
-        break;
-      case "move-task":
-        await commandMoveTask(args);
-        break;
-      case "done":
-        await commandDone(args);
-        break;
-      case "add-project":
-        await commandAddProject(args);
-        break;
-      case "update-project":
-        await commandUpdateProject(args);
-        break;
-      case "delete-task":
-        await commandDeleteTask(args);
-        break;
-      case "delete-project":
-        await commandDeleteProject(args);
-        break;
-      case "export":
-        await commandExport(args);
-        break;
-      case "validate":
-        await commandValidate(args);
-        break;
-      default:
-        fail("usage", `未知命令「${command}」。运行 node agent/gantt.mjs help`);
+      case "state": await commandState(args); break;
+      case "projects": await commandProjects(args); break;
+      case "tasks": await commandTasks(args); break;
+      case "add-task": await commandAddTask(args); break;
+      case "update-task": await commandUpdateTask(args); break;
+      case "schedule": await commandSchedule(args); break;
+      case "unschedule": await commandUnschedule(args); break;
+      case "done": await commandDone(args); break;
+      case "add-project": await commandAddProject(args); break;
+      case "update-project": await commandUpdateProject(args); break;
+      case "delete-task": await commandDeleteTask(args); break;
+      case "delete-project": await commandDeleteProject(args); break;
+      case "courses": await commandCourses(args); break;
+      case "import-courses": await commandImportCourses(args); break;
+      case "export": await commandExport(args); break;
+      case "validate": await commandValidate(args); break;
+      default: fail("usage", `未知命令「${command}」。运行 node agent/gantt.mjs help`);
     }
   } catch (error) {
     const json = boolArg(args.json);

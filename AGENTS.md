@@ -5,56 +5,37 @@ This file is the contract for agents (including DSH) working on the Gantt tool.
 ## Read this first
 
 - Project root: `gantt-v1/`.
-- Data contract: `schema/gantt.schema.json`, schema v1. The canonical runtime validator is `schema/validate.mjs`.
-- **Never edit `data/state.json` directly.** The running server owns an in-memory snapshot; direct file edits get overwritten.
+- Data contract: `schema/gantt.schema.json`, **schema v2**. Canonical validator: `schema/validate.mjs`.
+- **Never edit `data/state.json` or `app.db` directly.** The server owns the snapshot; use the API/CLI.
 - **Never reset, wipe, or re-seed production data** unless the user explicitly asks and confirms twice.
-- **Never print or commit agent tokens, cookies, passwords, or `data/passcode.txt`.**
-- Do not change `schema/`, `server/`, or `src/` when the task is only task/project data changes.
-- Unknown fields in tasks/zones are rejected. Adding a field requires schemaVersion 2; do not add ad-hoc fields.
+- **Never print or commit agent tokens, cookies, passwords, or `.env`.**
+- Do not change `schema/`, `server/`, or `src/` when the task is only data changes.
+- Unknown fields are rejected. Adding a field requires `schemaVersion: 3`.
 
 ## Access
 
-The CLI talks to the same API as the web app. Each account has one workspace;
-each workspace has its own agent token.
+Each account has one workspace; each workspace has its own agent token.
 
 ```bash
 cd gantt-v1
-export GANTT_URL="https://your-workspace.example.com"
-export GANTT_TOKEN="gantt_..."                # workspace token, NOT a login password
+export GANTT_URL="https://sanchine.xyz"
+export GANTT_TOKEN="gantt_..."      # workspace token, not a login password
 node agent/gantt.mjs state
 ```
 
-- The owner creates the token in **账户与同步 → Agent token**. It is shown once.
-- A token can only read/write its own workspace. It cannot access admin routes,
-  invitations, or another friend's data.
-- If someone shares a workspace with you in the future, use that workspace's
-  token; never reuse another person's token.
-- The CLI never writes without a revision check. A 409 conflict means the cloud
-  changed; re-read, then re-apply. Do not force or retry blindly.
-- `--dry-run` validates and prints the intended change without writing.
-- `--json` is for machine parsing.
-- The CLI also loads `.env` (project root or `agent/.env`), so DSH sessions do
-  not need the token on the command line:
-
-  ```bash
-  # .env is gitignored; never commit it
-  GANTT_URL=https://your-workspace.example.com
-  GANTT_TOKEN=gantt_...
-  ```
-
-- `GANTT_PASSCODE` / `--passcode-file` remains only for the legacy single-user
-  server. Do not use it for the multi-workspace server.
+- Create/revoke the token in **账户与同步 → Agent token**.
+- The CLI auto-loads `.env` (project root or `agent/.env`); `.env` is gitignored.
+- Tokens cannot access admin routes or another workspace.
+- Never write without a revision check. HTTP 409 / CLI exit 3 means re-read, then re-apply.
 
 ## Daily workflow
 
 1. `state` and `validate` to confirm revision and schema.
-2. `projects` / `tasks` to find the exact project or task.
-3. For a change, run the command with `--dry-run --json` first.
-4. Show the user a short plan (project, title, time range, count).
-5. Only after the user asks to apply, run the same command without `--dry-run`.
-6. Report the new revision and the created/updated ids. Do not dump the whole state.
-
-For several changes, run them one at a time. Each successful write increments the revision. If a later command conflicts, stop and report; do not overwrite.
+2. `projects` / `tasks` to find the exact project/task.
+3. Write with `--dry-run --json` first.
+4. Show a short plan: project, title, date/periods, count.
+5. Only after the user asks, run without `--dry-run`.
+6. Report new revision and ids; do not dump the whole state.
 
 ## Commands
 
@@ -64,11 +45,15 @@ node agent/gantt.mjs projects
 node agent/gantt.mjs tasks --project 英语四级 --from 2026-10-20 --to 2026-10-27
 node agent/gantt.mjs tasks --todo --json
 
-node agent/gantt.mjs add-task --project 英语四级 --title "听力一套" \
-  --start 2026-10-22/晚 --length 2 --note "真题听力"
+# Create an unscheduled task
+node agent/gantt.mjs add-task --project 英语四级 --title "听力一套" --note "真题"
 
-node agent/gantt.mjs update-task --id <id> --title "新标题" --start 2026-10-23/早 --length 1
-node agent/gantt.mjs move-task --id <id> --start 2026-10-24/中
+# Add a schedule block (1–12 periods/day)
+node agent/gantt.mjs schedule --id <id> --date 2026-10-22 --period 9-10
+
+# Move a task to another project (schedule blocks unchanged)
+node agent/gantt.mjs update-task --id <id> --project 英语六级
+node agent/gantt.mjs unschedule --id <id>
 node agent/gantt.mjs done --id <id>
 node agent/gantt.mjs done --id <id> --undo
 
@@ -77,38 +62,52 @@ node agent/gantt.mjs update-project --id <id> --name "英语六级" --color "#DC
 
 node agent/gantt.mjs delete-task --id <id> --dry-run
 node agent/gantt.mjs delete-task --id <id> --yes
-
 node agent/gantt.mjs delete-project --id <id> --dry-run
-node agent/gantt.mjs delete-project --id <id> --yes   # tasks move to "其他"
+node agent/gantt.mjs delete-project --id <id> --yes   # deletes its tasks + blocks too
 ```
 
-Time syntax: `YYYY-MM-DD/早|中|晚` (also accepts `/0 /1 /2`). A date without a part defaults to 早. One slot = 1/3 day. `--length` is inclusive; `--end` and `--length` are mutually exclusive.
+Periods: 1–4 morning, 5–8 afternoon, 9–12 evening. Dates are `YYYY-MM-DD`.
+DDL is **derived** from the last schedule block; it is not a task field.
+
+## Course sessions (AI bulk import)
+
+Courses are standalone `CourseSession` records, not recurring series and not tasks.
+Every occurrence can be changed/deleted independently. Overlap with tasks is allowed.
+The tool has no built-in Excel/screenshot importer; an Agent parses the source and uses the API.
+
+```bash
+node agent/gantt.mjs courses --from 2026-09-01 --to 2027-01-15 --json
+node agent/gantt.mjs import-courses --file semester.json \
+  --from 2026-09-01 --to 2027-01-15 --dry-run
+```
+
+Import file: `{ "sessions": [ { name, teacher, location, note, date, startPeriod, endPeriod } ] }`.
+Default mode `replace-range`; use `upsert` for targeted changes. Always dry-run first.
+Bulk endpoint: `POST /api/course-sessions/bulk` with `baseRevision`, `mode`, `from`, `to`, `sessions`, `dryRun`.
 
 ## Data rules
 
-- A top-level zone with children is a **group/分区**; a zone without children is a **project**.
-- Tasks normally attach to a leaf project. `大创`, `生活`, `其他` can be top-level leaf projects.
-- `other` (「其他」) is the fallback project id; never delete it. The CLI can create it with `add-project --name "其他"`, which reserves id `other`.
-- `zoneId` must reference an existing zone.
-- End slot must be >= start slot.
-- Task/project ids are opaque and stable. Do not rename ids.
-- Colors are `#RRGGBB`. Names are 1–80 chars; task titles 1–200; notes <=4000.
-- Max 2 zone levels (top → project). No grandchildren.
-- Keep `order` numeric; the CLI uses increments of 10.
+- Top-level zone with children = group; without children = project.
+- Tasks attach to a project; a group is not a project.
+- `other` (「其他」) is the fallback project; never delete it.
+- Task ids, block ids, course-session ids are opaque and stable.
+- Names 1–80; task titles 1–200; course names 1–120; notes ≤4000.
+- Max 2 zone levels (top → project).
+- `order` is numeric; use increments of 10.
 
 ## What the CLI does not do
 
-- It does not change the view (week/fortnight/month), scroll position, collapsed groups, or other browser preferences.
-- It does not create users or workspaces. Invites are created in **账户与同步** by the admin.
-- It does not support group deletion; delete child projects individually, or use the web UI.
-- It cannot move a project to a different parent. Name/color/order only.
+- It does not change browser view state (week/fortnight/month, scroll, hidden zones).
+- It does not create users/workspaces; invites are created by the admin.
+- It cannot move a project to a different parent.
+- It cannot create course sessions from screenshots; an Agent must parse them first.
 
 ## Failure handling
 
 | Exit | Meaning |
 |---|---|
 | 1 | usage / not found / network / unexpected |
-| 2 | unauthorized token/passcode |
+| 2 | unauthorized token |
 | 3 | revision conflict; re-read before retrying |
 | 4 | schema validation failure; do not write |
 
@@ -116,12 +115,7 @@ If `validate` fails, stop and report the exact errors. Do not "fix" data by dele
 
 ## Production safety
 
-- The live workspace may have real study/production data. Read-only commands are safe.
-- There is one workspace per account. Do not use a friend's token, and do not
-  ask for their password.
-- Do not run mutation tests against the live URL. If a dry run is not enough,
-  ask the owner for a separate test workspace/token.
-- The token is a secret: never print it, paste it into a task note, or send it
-  to an external service.
-- The deployed server is behind Cloudflare Tunnel; there is no public admin API.
-- Backups live on the server under the data directory; do not delete them.
+- Live data may be real. Read-only commands are safe.
+- Do not run mutation tests against the live URL; ask for a separate workspace/token.
+- Never print/paste tokens in task notes, chat, or public repos.
+- Backups live on the server; do not delete them.
