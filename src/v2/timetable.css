@@ -855,3 +855,36 @@
   .tt-topbar { flex-wrap: wrap; }
   .tt-gantt-layout { flex: 1; min-height: 0; }
 }
+
+/* ---------- course editing / dragging ---------- */
+
+.tt-course-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.tt-board.is-course-mode .tt-course-block {
+  cursor: grab;
+  touch-action: none;
+}
+
+.tt-course-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 2;
+  cursor: ns-resize;
+  opacity: 0;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.tt-course-handle.is-start { top: 0; border-radius: 6px 6px 0 0; }
+.tt-course-handle.is-end { bottom: 0; border-radius: 0 0 6px 6px; }
+
+.tt-board.is-course-mode .tt-course-handle { opacity: 1; }
+
+@media (max-width: 720px) {
+  .tt-course-fields { grid-template-columns: 1fr; gap: 4px; }
+}

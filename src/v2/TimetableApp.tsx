@@ -11,6 +11,7 @@ import type { TaskV2, ScheduleBlock, CourseSession, SnapshotV2 } from "./types";
 import type { Zone } from "../types";
 import TaskEditorV2 from "./TaskEditorV2";
 import GanttDaily from "./GanttDaily";
+import CourseEditor from "./CourseEditor";
 import "./timetable.css";
 
 interface Props {
@@ -129,8 +130,10 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
   const [dragEdit, setDragEdit] = useState(() => readStorage(DRAG_EDIT_KEY) !== "0");
   const [lastProjectId, setLastProjectId] = useState(() => readStorage(LAST_PROJECT_KEY) || "other");
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [courseEditor, setCourseEditor] = useState<CourseSession | null>(null);
   const [creating, setCreating] = useState<CreatingState | null>(null);
   const [dragTask, setDragTask] = useState<DragTaskState | null>(null);
+  const [courseDrag, setCourseDrag] = useState<{ course: CourseSession; x: number; y: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const busyRef = useRef(false);
@@ -481,6 +484,113 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
     }
   };
 
+  const saveCourse = async (patch: { name: string; teacher: string; location: string; note: string }) => {
+    if (!snapshot || !courseEditor) return;
+    const updated = { ...courseEditor, ...patch, updatedAt: Date.now() };
+    const ok = await saveSnapshot(
+      {
+        ...snapshot,
+        courseSessions: snapshot.courseSessions.map((course) =>
+          course.id === updated.id ? updated : course,
+        ),
+      },
+      `已更新课程「${updated.name}」`,
+    );
+    if (ok) setCourseEditor(null);
+  };
+
+  const deleteCourse = async () => {
+    if (!snapshot || !courseEditor) return;
+    const ok = await saveSnapshot(
+      {
+        ...snapshot,
+        courseSessions: snapshot.courseSessions.filter((course) => course.id !== courseEditor.id),
+      },
+      `已删除课程「${courseEditor.name}」`,
+    );
+    if (ok) setCourseEditor(null);
+  };
+
+  const beginCourseDrag = (
+    event: ReactPointerEvent<HTMLElement>,
+    course: CourseSession,
+    mode: "move" | "resize-start" | "resize-end",
+  ) => {
+    if (!courseMode || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const originalStart = course.startPeriod;
+    const originalEnd = course.endPeriod;
+    const duration = originalEnd - originalStart;
+    const block = event.currentTarget.closest<HTMLElement>(".tt-course-block");
+    const day = block?.closest<HTMLElement>("[data-tt-date]");
+    if (!day?.dataset.ttDate) return;
+    const grabOffset = periodFromPoint(startY, day) - originalStart;
+    let current = {
+      date: course.date,
+      startPeriod: originalStart,
+      endPeriod: originalEnd,
+    };
+    let moved = false;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) > 4) moved = true;
+      const target = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY) as HTMLElement | null;
+      const targetDay = target?.closest<HTMLElement>("[data-tt-date]");
+      if (!targetDay?.dataset.ttDate) return;
+      const period = periodFromPoint(moveEvent.clientY, targetDay);
+      if (mode === "move") {
+        const startPeriod = clamp(period - grabOffset, 1, 12 - duration);
+        current = {
+          date: targetDay.dataset.ttDate,
+          startPeriod,
+          endPeriod: startPeriod + duration,
+        };
+      } else if (mode === "resize-start") {
+        current = {
+          ...current,
+          startPeriod: clamp(period, 1, originalEnd),
+        };
+      } else {
+        current = {
+          ...current,
+          endPeriod: clamp(period, originalStart, 12),
+        };
+      }
+      setCourseDrag({ course, x: moveEvent.clientX, y: moveEvent.clientY });
+    };
+
+    const onUp = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      setCourseDrag(null);
+      if (!moved) {
+        setCourseEditor(course);
+        return;
+      }
+      if (!snapshot) return;
+      const next = {
+        ...course,
+        date: current.date,
+        startPeriod: current.startPeriod,
+        endPeriod: current.endPeriod,
+        updatedAt: Date.now(),
+      };
+      void saveSnapshot(
+        {
+          ...snapshot,
+          courseSessions: snapshot.courseSessions.map((item) => (item.id === next.id ? next : item)),
+        },
+        `已调整课程「${next.name}」`,
+      );
+    };
+
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+  };
+
   const deleteTask = async () => {
     if (!editor || !snapshot) return;
     const id = editor.task.id;
@@ -705,9 +815,18 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
                       key={course.id}
                       style={blockStyle(course.startPeriod, course.endPeriod)}
                       title={`${course.name}${course.teacher ? ` · ${course.teacher}` : ""}${course.location ? ` · ${course.location}` : ""}`}
+                      onPointerDown={(event) => beginCourseDrag(event, course, "move")}
                     >
+                      <span
+                        className="tt-course-handle is-start"
+                        onPointerDown={(event) => beginCourseDrag(event, course, "resize-start")}
+                      />
                       <strong>{course.name}</strong>
                       <span>{[course.teacher, course.location].filter(Boolean).join(" · ")}</span>
+                      <span
+                        className="tt-course-handle is-end"
+                        onPointerDown={(event) => beginCourseDrag(event, course, "resize-end")}
+                      />
                     </div>
                   ))}
                   {creating?.date === date && creating.active && (
@@ -774,6 +893,11 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
           {dragTask.task.title}
         </div>
       )}
+      {courseDrag && (
+        <div className="tt-drag-ghost" style={{ left: courseDrag.x + 12, top: courseDrag.y - 12 }}>
+          {courseDrag.course.name}
+        </div>
+      )}
       {toast && <div className="tt-toast">{toast}</div>}
 
       {editor && (
@@ -784,6 +908,14 @@ export default function TimetableApp({ user, workspace, onLogout, onUserUpdated 
           onSave={(patch) => void saveEditor(patch)}
           onDelete={editor.isNew ? undefined : () => void deleteTask()}
           onClose={() => setEditor(null)}
+        />
+      )}
+      {courseEditor && (
+        <CourseEditor
+          course={courseEditor}
+          onSave={(patch) => void saveCourse(patch)}
+          onDelete={() => void deleteCourse()}
+          onClose={() => setCourseEditor(null)}
         />
       )}
       {accountOpen && (
